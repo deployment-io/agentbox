@@ -88,6 +88,17 @@ type InteractiveSink interface {
 	// problem stands.
 	ForwardSpecProblem(problem string) error
 
+	// ForwardPlanUpdate delivers a plan extracted from an assistant message.
+	// Called only when the message carried a readable task-plan block, and
+	// only when no task-spec block starts later in the message.
+	ForwardPlanUpdate(plan PlanSnapshot) error
+
+	// ForwardPlanProblem reports that an assistant message's newest
+	// task-plan block couldn't be read (invalid JSON, a wrong type, or a
+	// rule of the plan it breaks); problem is one line. Called from the same
+	// place as ForwardPlanUpdate, after it.
+	ForwardPlanProblem(problem string) error
+
 	// ForwardRepoSuggestion delivers the repositories the agent suggested
 	// adding to the session. Called only when the message carried a valid
 	// repo-suggestion block; latest wins and a suggestion is never cleared, so
@@ -175,6 +186,39 @@ type SpecSnapshot struct {
 	Complexity string
 	// Raw is the verbatim JSON payload of the block, for storage/audit.
 	Raw string
+}
+
+// PlanSnapshot is the latest plan of Tasks the agent wrote, parsed from a
+// ```task-plan``` block in its output. Held here as a pass-through DTO;
+// parsing lives in internal/plan.
+type PlanSnapshot struct {
+	Tasks []PlanTask
+	Edges []PlanEdge
+}
+
+// PlanTask is one Task of a plan: the fields of a task-spec plus its key
+// (what edges name it by) and the session repositories it changes.
+type PlanTask struct {
+	Key          string
+	Title        string
+	Goal         string
+	Context      string
+	Acceptance   []string
+	Assumptions  []string
+	OutOfScope   []string
+	Complexity   string
+	Readiness    string
+	Notes        string
+	Repositories []string // "owner/name"
+}
+
+// PlanEdge says the Task To starts after the Task From's When ("merge")
+// happened, and why.
+type PlanEdge struct {
+	From   string
+	To     string
+	When   string
+	Reason string
 }
 
 // RepoSuggestion is the set of repositories the agent suggested adding to the

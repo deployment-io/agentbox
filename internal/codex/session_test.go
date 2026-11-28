@@ -22,7 +22,18 @@ type codexFakeIO struct {
 	specs       []agent.SpecSnapshot
 	problems    []string
 	suggestions []agent.RepoSuggestion
+	plans       []agent.PlanSnapshot
+	planProbs   []string
 	turnEnds    int
+}
+
+func (f *codexFakeIO) ForwardPlanUpdate(p agent.PlanSnapshot) error {
+	f.plans = append(f.plans, p)
+	return nil
+}
+func (f *codexFakeIO) ForwardPlanProblem(p string) error {
+	f.planProbs = append(f.planProbs, p)
+	return nil
 }
 
 func (f *codexFakeIO) NextUserMessage(ctx context.Context) (agent.UserMessage, error) {
@@ -280,5 +291,31 @@ func TestTurnInput(t *testing.T) {
 				t.Errorf("request = %s", b)
 			}
 		})
+	}
+}
+
+// A streamed task-plan block is held back from the chunks, so its JSON never
+// shows while it streams; the prose around it streams as usual.
+func TestRunTurn_StreamedPlanHidden(t *testing.T) {
+	full := "The plan.\n\n" + planBlock + "\nDone."
+	var lines []string
+	for i := 0; i < len(full); i += 5 {
+		lines = append(lines, notifLine("item/agentMessage/delta", map[string]any{"itemId": "a", "delta": full[i:min(i+5, len(full))]}))
+	}
+	lines = append(lines,
+		notifLine("item/completed", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "a", "text": full}}),
+		notifLine("turn/completed", map[string]any{"turn": map[string]any{"id": "t", "status": "completed"}}),
+	)
+
+	sink := &codexFakeIO{}
+	r := newRPCReader(strings.NewReader(strings.Join(lines, "\n")+"\n"), io.Discard)
+	if err := r.runTurn(sink); err != nil {
+		t.Fatalf("runTurn: %v", err)
+	}
+	if got := strings.Join(sink.chunks, ""); got != "The plan.\n\nDone." {
+		t.Errorf("streamed chunks = %q, want the prose without the plan", got)
+	}
+	if len(sink.plans) != 1 {
+		t.Errorf("plans = %d, want 1", len(sink.plans))
 	}
 }

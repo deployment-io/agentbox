@@ -55,6 +55,8 @@ func (f *fakeIO) ForwardFinal(AssistantMessage) error        { return nil }
 func (f *fakeIO) ForwardSpecUpdate(SpecSnapshot) error       { return nil }
 func (f *fakeIO) ForwardRepoSuggestion(RepoSuggestion) error { return nil }
 func (f *fakeIO) ForwardSpecProblem(string) error            { return nil }
+func (f *fakeIO) ForwardPlanUpdate(PlanSnapshot) error       { return nil }
+func (f *fakeIO) ForwardPlanProblem(string) error            { return nil }
 func (f *fakeIO) ForwardTurnEnd() error                      { return nil }
 
 // recordWriteCloser captures everything written and tracks Close.

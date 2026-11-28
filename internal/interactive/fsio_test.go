@@ -398,3 +398,58 @@ func TestNextUserMessage_Images(t *testing.T) {
 		})
 	}
 }
+
+func TestFSIO_PlanAndSpecReplaceEachOther(t *testing.T) {
+	f, _ := New(t.TempDir())
+	if err := f.ForwardSpecUpdate(agent.SpecSnapshot{Goal: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	p := agent.PlanSnapshot{
+		Tasks: []agent.PlanTask{{Key: "a", Title: "A", Acceptance: []string{"x"}, Notes: "n", Repositories: []string{"o/r"}}},
+		Edges: []agent.PlanEdge{{From: "a", To: "b", When: "merge", Reason: "r"}},
+	}
+	if err := f.ForwardPlanUpdate(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.specPath); !os.IsNotExist(err) {
+		t.Errorf("task-spec.json after a plan: %v, want removed", err)
+	}
+	b, err := os.ReadFile(f.planPath)
+	if err != nil {
+		t.Fatalf("plan file: %v", err)
+	}
+	var raw map[string][]map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	task, e := raw["tasks"][0], raw["edges"][0]
+	if task["key"] != "a" || task["readiness_notes"] != "n" || task["acceptance_criteria"].([]any)[0] != "x" ||
+		task["repositories"].([]any)[0] != "o/r" || e["from"] != "a" || e["when"] != "merge" || e["reason"] != "r" {
+		t.Errorf("plan file = %s", b)
+	}
+
+	if err := f.ForwardSpecUpdate(agent.SpecSnapshot{Goal: "g2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.planPath); !os.IsNotExist(err) {
+		t.Errorf("task-plan.json after a spec: %v, want removed", err)
+	}
+	if _, err := os.Stat(f.specPath); err != nil {
+		t.Errorf("task-spec.json missing: %v", err)
+	}
+}
+
+// A spec file that can't be removed (here: a non-empty directory in its
+// place) fails the plan write, and no plan file is written.
+func TestFSIO_PlanNotWrittenWhenSpecRemovalFails(t *testing.T) {
+	f, _ := New(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(f.specPath, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ForwardPlanUpdate(agent.PlanSnapshot{}); err == nil {
+		t.Fatal("ForwardPlanUpdate = nil, want the removal error")
+	}
+	if _, err := os.Stat(f.planPath); !os.IsNotExist(err) {
+		t.Errorf("task-plan.json written: %v", err)
+	}
+}

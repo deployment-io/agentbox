@@ -9,8 +9,12 @@
 //	.agentbox-input/messages/<name>.json    user turns (consumed in name order)
 //	.agentbox-output/messages/<seq>.json    assistant chunks + finals (seq order)
 //	.agentbox-output/task-spec.json         latest extracted spec (overwritten)
+//	.agentbox-output/task-plan.json         latest extracted plan (overwritten)
 //	.agentbox-output/repo-suggestion.json   latest repo suggestion (overwritten)
 //	.agentbox-output/heartbeat.json         latest liveness snapshot (overwritten)
+//
+// At most one of task-spec.json and task-plan.json exists: writing one
+// removes the other, so the file present is what the agent wrote last.
 //
 // Both sides write atomically (temp file + rename) so the reader never
 // observes a partial file.
@@ -19,7 +23,9 @@ package interactive
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,6 +46,7 @@ type FSIO struct {
 	inputDir       string
 	outputDir      string
 	specPath       string
+	planPath       string
 	suggestionPath string
 	hbPath         string
 	poll           time.Duration
@@ -54,6 +61,7 @@ func New(workDir string) (*FSIO, error) {
 		inputDir:       filepath.Join(workDir, ".agentbox-input", "messages"),
 		outputDir:      filepath.Join(outBase, "messages"),
 		specPath:       filepath.Join(outBase, "task-spec.json"),
+		planPath:       filepath.Join(outBase, "task-plan.json"),
 		suggestionPath: filepath.Join(outBase, "repo-suggestion.json"),
 		hbPath:         filepath.Join(outBase, "heartbeat.json"),
 		poll:           defaultPollInterval,
@@ -197,9 +205,13 @@ type specRecord struct {
 	Raw         string   `json:"raw"`
 }
 
-// ForwardSpecUpdate overwrites the latest-spec file. The runner picks it
-// up the same way it polls progress.json today.
+// ForwardSpecUpdate overwrites the latest-spec file, after removing the
+// plan file: the spec replaces any plan. The runner picks it up the same way
+// it polls progress.json today.
 func (f *FSIO) ForwardSpecUpdate(s agent.SpecSnapshot) error {
+	if err := removeIfExists(f.planPath); err != nil {
+		return err
+	}
 	return writeJSONAtomic(f.specPath, specRecord{
 		Title:       s.Title,
 		Goal:        s.Goal,
@@ -219,6 +231,79 @@ func (f *FSIO) ForwardSpecUpdate(s agent.SpecSnapshot) error {
 // decides what, if anything, the user sees.
 func (f *FSIO) ForwardSpecProblem(problem string) error {
 	fmt.Fprintf(os.Stderr, "[agentbox] task-spec block unreadable: %s\n", problem)
+	return nil
+}
+
+type planRecord struct {
+	Tasks []planTaskRecord `json:"tasks"`
+	Edges []planEdgeRecord `json:"edges"`
+}
+
+type planTaskRecord struct {
+	Key          string   `json:"key"`
+	Title        string   `json:"title"`
+	Goal         string   `json:"goal"`
+	Context      string   `json:"context"`
+	Acceptance   []string `json:"acceptance_criteria"`
+	Assumptions  []string `json:"assumptions"`
+	OutOfScope   []string `json:"out_of_scope"`
+	Complexity   string   `json:"complexity"`
+	Readiness    string   `json:"readiness"`
+	Notes        string   `json:"readiness_notes"`
+	Repositories []string `json:"repositories"`
+}
+
+type planEdgeRecord struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	When   string `json:"when"`
+	Reason string `json:"reason"`
+}
+
+// ForwardPlanUpdate overwrites the latest-plan file, after removing the spec
+// file: the plan replaces any spec. If the spec file can't be removed,
+// nothing is written.
+func (f *FSIO) ForwardPlanUpdate(p agent.PlanSnapshot) error {
+	if err := removeIfExists(f.specPath); err != nil {
+		return err
+	}
+	rec := planRecord{
+		Tasks: make([]planTaskRecord, 0, len(p.Tasks)),
+		Edges: make([]planEdgeRecord, 0, len(p.Edges)),
+	}
+	for _, t := range p.Tasks {
+		rec.Tasks = append(rec.Tasks, planTaskRecord{
+			Key:          t.Key,
+			Title:        t.Title,
+			Goal:         t.Goal,
+			Context:      t.Context,
+			Acceptance:   t.Acceptance,
+			Assumptions:  t.Assumptions,
+			OutOfScope:   t.OutOfScope,
+			Complexity:   t.Complexity,
+			Readiness:    t.Readiness,
+			Notes:        t.Notes,
+			Repositories: t.Repositories,
+		})
+	}
+	for _, e := range p.Edges {
+		rec.Edges = append(rec.Edges, planEdgeRecord{From: e.From, To: e.To, When: e.When, Reason: e.Reason})
+	}
+	return writeJSONAtomic(f.planPath, rec)
+}
+
+// ForwardPlanProblem logs that the agent's newest task-plan block couldn't be
+// read. Like ForwardSpecProblem, it writes no output record.
+func (f *FSIO) ForwardPlanProblem(problem string) error {
+	fmt.Fprintf(os.Stderr, "[agentbox] task-plan block unreadable: %s\n", problem)
+	return nil
+}
+
+// removeIfExists removes path; a missing file is not an error.
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", filepath.Base(path), err)
+	}
 	return nil
 }
 

@@ -284,6 +284,11 @@ type Config struct {
 	// subcommand. Credentials stay in the runner; only intent crosses the socket.
 	MCPSocket string
 
+	// MaxPlanTasks is how many Tasks a task-plan block may have (interactive
+	// mode). From AGENTBOX_MAX_PLAN_TASKS, a positive integer the runner sets;
+	// unset or invalid = 0, no count check.
+	MaxPlanTasks int
+
 	// NoActivityTimeout is zero when the detector is disabled.
 	NoActivityTimeout time.Duration
 
@@ -328,6 +333,7 @@ func Load() (*Config, error) {
 		MaxBudgetUSD:         strings.TrimSpace(os.Getenv("MAX_BUDGET_USD")),
 		ReadOnly:             parseBoolEnv("READ_ONLY"),
 		MCPSocket:            strings.TrimSpace(os.Getenv(MCPSocketEnv)),
+		MaxPlanTasks:         parsePositiveIntEnv("AGENTBOX_MAX_PLAN_TASKS"),
 	}
 
 	switch c.Mode {
@@ -1554,6 +1560,16 @@ func parseBoolEnv(key string) bool {
 		return true
 	}
 	return false
+}
+
+// parsePositiveIntEnv returns the named env var as a positive integer, or 0
+// when it is unset, not an integer, or not positive.
+func parsePositiveIntEnv(key string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // parseStrictBoolEnv reports whether the named env var holds "1" or "true"

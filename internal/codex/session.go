@@ -9,9 +9,8 @@ import (
 	"io"
 
 	"github.com/deployment-io/agentbox/internal/agent"
+	"github.com/deployment-io/agentbox/internal/chatblocks"
 	"github.com/deployment-io/agentbox/internal/config"
-	"github.com/deployment-io/agentbox/internal/reposuggestion"
-	"github.com/deployment-io/agentbox/internal/spec"
 )
 
 // RunSession drives a Codex App Server session over JSON-RPC 2.0:
@@ -40,6 +39,7 @@ func (d *Driver) RunSession(ctx context.Context, cfg *config.Config, sess *agent
 	enc := json.NewEncoder(sess.Stdin)
 
 	r := newRPCReader(sess.Stdout, sess.Log)
+	r.maxPlanTasks = cfg.MaxPlanTasks
 	defer r.close()
 
 	// 1. Handshake.
@@ -178,6 +178,8 @@ type rpcReader struct {
 	sc  *bufio.Scanner
 	raw io.WriteCloser // unfiltered stream debug log; may be nil
 	log io.Writer      // human-readable container log
+	// maxPlanTasks caps a task-plan's Tasks (config.Config.MaxPlanTasks).
+	maxPlanTasks int
 }
 
 func newRPCReader(stdout io.Reader, logSink io.Writer) *rpcReader {
@@ -269,6 +271,8 @@ func (r *rpcReader) runTurn(out agent.InteractiveSink) error {
 	// agent message, so a completed message isn't re-sent as a duplicate
 	// chunk. Reset after each agent message is finalized.
 	streamed := false
+	// planStream hides task-plan blocks from the streamed deltas.
+	planStream := chatblocks.NewStreamFilter()
 	for {
 		m, err := r.next()
 		if err != nil {
@@ -281,7 +285,9 @@ func (r *rpcReader) runTurn(out agent.InteractiveSink) error {
 			}
 			if json.Unmarshal(m.Params, &p) == nil && p.Delta != "" {
 				streamed = true
-				_ = out.ForwardChunk(agent.AssistantChunk{Text: p.Delta})
+				if text := planStream.Write(p.Delta); text != "" {
+					_ = out.ForwardChunk(agent.AssistantChunk{Text: text})
+				}
 			}
 		case "item/completed":
 			// Codex emits multiple agentMessage items per turn (progress
@@ -295,6 +301,9 @@ func (r *rpcReader) runTurn(out agent.InteractiveSink) error {
 				} `json:"item"`
 			}
 			if json.Unmarshal(m.Params, &p) == nil && p.Item.Type == "agentMessage" {
+				if rest := planStream.Flush(); rest != "" {
+					_ = out.ForwardChunk(agent.AssistantChunk{Text: rest})
+				}
 				r.finalizeMessage(out, p.Item.Text, streamed)
 				streamed = false
 			}
@@ -318,22 +327,14 @@ func (r *rpcReader) runTurn(out agent.InteractiveSink) error {
 	}
 }
 
-// finalizeMessage forwards one completed agent message: any task-spec and
-// repo-suggestion it carries, then the user-visible text — as a chunk if it
-// wasn't already streamed via deltas — and the final. Both blocks are stripped
-// from the display text; a message can carry either, both, or neither.
+// finalizeMessage forwards one completed agent message: any task-spec,
+// task-plan and repo-suggestion it carries (chatblocks.Forward), then the
+// user-visible text — as a chunk if it wasn't already streamed via deltas —
+// and the final. The blocks are stripped from the display text; a message can
+// carry any of them or none.
 func (r *rpcReader) finalizeMessage(out agent.InteractiveSink, text string, streamed bool) {
-	s, ok, problem := spec.Inspect(text)
-	if ok {
-		_ = out.ForwardSpecUpdate(s)
-	}
-	if problem != "" {
-		_ = out.ForwardSpecProblem(problem)
-	}
-	if rs, ok := reposuggestion.Extract(text); ok {
-		_ = out.ForwardRepoSuggestion(rs)
-	}
-	display := reposuggestion.Strip(spec.Strip(text))
+	chatblocks.Forward(out, text, r.maxPlanTasks)
+	display := chatblocks.Strip(text)
 	if display == "" {
 		return
 	}

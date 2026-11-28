@@ -76,3 +76,38 @@ func TestFinalizeMessage_NoBlocks(t *testing.T) {
 }
 
 var _ agent.InteractiveSink = (*codexFakeIO)(nil)
+
+const planBlock = "```task-plan\n" +
+	`{"tasks":[{"key":"api","title":"A","repositories":["o/api"]},{"key":"web","title":"W","repositories":["o/web"]}],"edges":[]}` + "\n```"
+
+func TestFinalizeMessage_PlanForwardedAndStripped(t *testing.T) {
+	fio := &codexFakeIO{}
+	(&rpcReader{log: io.Discard}).finalizeMessage(fio, "The plan.\n\n"+planBlock, false)
+
+	if len(fio.plans) != 1 || fio.plans[0].Tasks[1].Key != "web" {
+		t.Fatalf("plans = %+v, want one", fio.plans)
+	}
+	if len(fio.finals) != 1 || fio.finals[0] != "The plan." {
+		t.Errorf("finals = %q, want the prose alone", fio.finals)
+	}
+}
+
+// A message with both a task-spec and a task-plan forwards only the later.
+func TestFinalizeMessage_SpecAndPlanForwardsLater(t *testing.T) {
+	spec := "```task-spec\n{\"title\":\"T\",\"goal\":\"G\"}\n```"
+
+	fio := &codexFakeIO{}
+	(&rpcReader{log: io.Discard}).finalizeMessage(fio, spec+"\n\n"+planBlock, false)
+	if len(fio.plans) != 1 || len(fio.specs) != 0 {
+		t.Errorf("spec then plan: plans = %d, specs = %d, want the plan only", len(fio.plans), len(fio.specs))
+	}
+
+	fio = &codexFakeIO{}
+	(&rpcReader{log: io.Discard}).finalizeMessage(fio, planBlock+"\n\n"+spec, false)
+	if len(fio.plans) != 0 || len(fio.specs) != 1 {
+		t.Errorf("plan then spec: plans = %d, specs = %d, want the spec only", len(fio.plans), len(fio.specs))
+	}
+	if len(fio.finals) != 0 {
+		t.Errorf("finals = %q, want none for a block-only message", fio.finals)
+	}
+}

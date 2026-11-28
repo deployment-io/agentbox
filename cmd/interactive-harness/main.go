@@ -81,6 +81,7 @@ func main() {
 	inputDir := filepath.Join(*workdir, ".agentbox-input", "messages")
 	outputDir := filepath.Join(*workdir, ".agentbox-output", "messages")
 	specPath := filepath.Join(*workdir, ".agentbox-output", "task-spec.json")
+	planPath := filepath.Join(*workdir, ".agentbox-output", "task-plan.json")
 
 	// Start clean: wipe any prior session's dirs so old messages don't
 	// replay when re-running against the same workdir. (Real sessions always
@@ -116,7 +117,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	go tailOutputs(ctx, outputDir, specPath)
+	go tailOutputs(ctx, outputDir, specPath, planPath)
 
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -140,11 +141,11 @@ func main() {
 }
 
 // tailOutputs polls the output dir for new chunk/final files (in seq
-// order) and prints them, and prints the task-spec readiness/goal when it
-// changes.
-func tailOutputs(ctx context.Context, outputDir, specPath string) {
+// order) and prints them, and prints the task-spec readiness/goal and the
+// task-plan's Tasks and edges when they change.
+func tailOutputs(ctx context.Context, outputDir, specPath, planPath string) {
 	seen := map[string]bool{}
-	var lastSpec string
+	var lastSpec, lastPlan string
 	t := time.NewTicker(200 * time.Millisecond)
 	defer t.Stop()
 	for {
@@ -193,6 +194,37 @@ func tailOutputs(ctx context.Context, outputDir, specPath string) {
 			_ = json.Unmarshal(b, &sr)
 			fmt.Printf("\n[spec] readiness=%s complexity=%s goal=%q\n", sr.Readiness, sr.Complexity, sr.Goal)
 		}
+		if b, err := os.ReadFile(planPath); err == nil && string(b) != lastPlan {
+			lastPlan = string(b)
+			printPlan(b)
+		}
+	}
+}
+
+// printPlan prints a task-plan.json: one line per Task, then per edge.
+func printPlan(b []byte) {
+	var pr struct {
+		Tasks []struct {
+			Key          string   `json:"key"`
+			Title        string   `json:"title"`
+			Readiness    string   `json:"readiness"`
+			Complexity   string   `json:"complexity"`
+			Repositories []string `json:"repositories"`
+		} `json:"tasks"`
+		Edges []struct {
+			From   string `json:"from"`
+			To     string `json:"to"`
+			When   string `json:"when"`
+			Reason string `json:"reason"`
+		} `json:"edges"`
+	}
+	_ = json.Unmarshal(b, &pr)
+	fmt.Printf("\n[plan] %d tasks, %d edges\n", len(pr.Tasks), len(pr.Edges))
+	for _, t := range pr.Tasks {
+		fmt.Printf("[plan] task %s: readiness=%s complexity=%s repos=%v title=%q\n", t.Key, t.Readiness, t.Complexity, t.Repositories, t.Title)
+	}
+	for _, e := range pr.Edges {
+		fmt.Printf("[plan] edge %s -> %s (%s): %q\n", e.From, e.To, e.When, e.Reason)
 	}
 }
 

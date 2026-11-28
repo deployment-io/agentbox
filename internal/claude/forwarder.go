@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/deployment-io/agentbox/internal/agent"
-	"github.com/deployment-io/agentbox/internal/reposuggestion"
-	"github.com/deployment-io/agentbox/internal/spec"
+	"github.com/deployment-io/agentbox/internal/chatblocks"
+	"github.com/deployment-io/agentbox/internal/fenced"
 )
 
 // chunkForwarder parses Claude Code's stream-json output line-by-line and
@@ -26,15 +26,19 @@ type chunkForwarder struct {
 	// in-progress assistant message, so the completed message isn't re-sent
 	// as a duplicate chunk.
 	streamedThisMsg bool
+	// planStream hides task-plan blocks from the streamed deltas.
+	planStream *fenced.StreamFilter
 	// lastFinal is the turn's most recent chat-visible message. Claude Code
 	// reports some failures (API errors) as an assistant message AND repeats
 	// the same text on the failed result; remembering it keeps the failure
 	// explanation from quoting what the user has just read.
 	lastFinal string
+	// maxPlanTasks caps a task-plan's Tasks (config.Config.MaxPlanTasks).
+	maxPlanTasks int
 }
 
 func newChunkForwarder(sink agent.InteractiveSink) *chunkForwarder {
-	return &chunkForwarder{sink: sink}
+	return &chunkForwarder{sink: sink, planStream: chatblocks.NewStreamFilter()}
 }
 
 type forwardEvent struct {
@@ -81,7 +85,9 @@ func (f *chunkForwarder) handleLine(line []byte) {
 		// "assistant" event still carries the full text.
 		if ev.Event != nil && ev.Event.Delta != nil && ev.Event.Delta.Text != "" {
 			f.streamedThisMsg = true
-			_ = f.sink.ForwardChunk(agent.AssistantChunk{Text: ev.Event.Delta.Text})
+			if text := f.planStream.Write(ev.Event.Delta.Text); text != "" {
+				_ = f.sink.ForwardChunk(agent.AssistantChunk{Text: text})
+			}
 		}
 	}
 }
@@ -98,6 +104,9 @@ func (f *chunkForwarder) handleLine(line []byte) {
 // visible message that names the reason, then the boundary.
 func (f *chunkForwarder) handleResult(ev forwardEvent) {
 	f.streamedThisMsg = false
+	if rest := f.planStream.Flush(); rest != "" {
+		_ = f.sink.ForwardChunk(agent.AssistantChunk{Text: rest})
+	}
 	shown := f.lastFinal
 	f.lastFinal = ""
 	if msg := turnFailureMessage(ev, shown); msg != "" {
@@ -139,27 +148,22 @@ func turnFailureMessage(ev forwardEvent, alreadyShown string) string {
 }
 
 // handleAssistant processes a completed assistant message: forwards any
-// task-spec and repo-suggestion block, then the user-visible text (as one chunk
-// if it wasn't already streamed via partial deltas) and the turn-final message.
-// Both blocks are parsed from the full text but stripped from the chat text; a
-// message can carry either, both, or neither.
+// task-spec, task-plan and repo-suggestion block (chatblocks.Forward), then the
+// user-visible text (as one chunk if it wasn't already streamed via partial
+// deltas; streamed task-plan blocks were already held back) and the
+// turn-final message. The blocks are parsed from the full text
+// but stripped from the chat text; a message can carry any of them or none.
 func (f *chunkForwarder) handleAssistant(raw json.RawMessage) {
 	full := assistantText(raw)
 	streamed := f.streamedThisMsg
 	f.streamedThisMsg = false
-
-	s, ok, problem := spec.Inspect(full)
-	if ok {
-		_ = f.sink.ForwardSpecUpdate(s)
-	}
-	if problem != "" {
-		_ = f.sink.ForwardSpecProblem(problem)
-	}
-	if rs, ok := reposuggestion.Extract(full); ok {
-		_ = f.sink.ForwardRepoSuggestion(rs)
+	if rest := f.planStream.Flush(); rest != "" {
+		_ = f.sink.ForwardChunk(agent.AssistantChunk{Text: rest})
 	}
 
-	display := reposuggestion.Strip(spec.Strip(full))
+	chatblocks.Forward(f.sink, full, f.maxPlanTasks)
+
+	display := chatblocks.Strip(full)
 	if display == "" {
 		return // nothing user-visible (e.g. a tool-only or block-only message)
 	}

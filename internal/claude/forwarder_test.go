@@ -15,7 +15,18 @@ type captureSink struct {
 	problems    []string
 	specCalls   []string // "update" / "problem", in call order
 	suggestions []agent.RepoSuggestion
+	plans       []agent.PlanSnapshot
+	planProbs   []string
 	turnEnds    int
+}
+
+func (s *captureSink) ForwardPlanUpdate(p agent.PlanSnapshot) error {
+	s.plans = append(s.plans, p)
+	return nil
+}
+func (s *captureSink) ForwardPlanProblem(p string) error {
+	s.planProbs = append(s.planProbs, p)
+	return nil
 }
 
 func (s *captureSink) ForwardChunk(c agent.AssistantChunk) error {
@@ -425,5 +436,77 @@ func TestForwarder_ErroredResultDoesNotRepeatShownMessage(t *testing.T) {
 	fwd.handleLine([]byte(errorResultLine("error_during_execution", "API Error: 500 overloaded", 1)))
 	if got := sink.finals[len(sink.finals)-1]; !strings.Contains(got, "API Error: 500 overloaded") {
 		t.Errorf("next turn's explanation = %q, want the result text (nothing was shown this turn)", got)
+	}
+}
+
+const planBlockText = "```task-plan\n" +
+	`{"tasks":[{"key":"api","title":"A","repositories":["o/api"]},{"key":"web","title":"W","repositories":["o/web"]}],` +
+	`"edges":[{"from":"api","to":"web","when":"merge","reason":"web calls api"}]}` + "\n```"
+
+func TestForwarder_PlanForwardedAndStripped(t *testing.T) {
+	sink := &captureSink{}
+	fwd := newChunkForwarder(sink)
+	fwd.handleLine([]byte(assistantLine("Here is the plan.\n\n" + planBlockText)))
+
+	if len(sink.plans) != 1 || len(sink.plans[0].Tasks) != 2 || sink.plans[0].Edges[0].To != "web" {
+		t.Fatalf("plans = %+v, want one with 2 Tasks", sink.plans)
+	}
+	if len(sink.planProbs) != 0 || len(sink.specs) != 0 {
+		t.Errorf("planProbs = %q, specs = %v, want none", sink.planProbs, sink.specs)
+	}
+	if len(sink.finals) != 1 || sink.finals[0] != "Here is the plan." {
+		t.Errorf("finals = %q, want the prose alone", sink.finals)
+	}
+}
+
+func TestForwarder_PlanProblemUsesMaxPlanTasks(t *testing.T) {
+	sink := &captureSink{}
+	fwd := newChunkForwarder(sink)
+	fwd.maxPlanTasks = 1
+	fwd.handleLine([]byte(assistantLine(planBlockText)))
+	if len(sink.plans) != 0 || len(sink.planProbs) != 1 || sink.planProbs[0] != "the plan has 2 Tasks; at most 1" {
+		t.Errorf("plans = %v, planProbs = %q", sink.plans, sink.planProbs)
+	}
+}
+
+// A message with both blocks forwards only the one that starts later.
+func TestForwarder_SpecAndPlanForwardsLater(t *testing.T) {
+	spec := "```task-spec\n{\"title\":\"T\",\"goal\":\"G\"}\n```"
+
+	sink := &captureSink{}
+	newChunkForwarder(sink).handleLine([]byte(assistantLine("Prose.\n\n" + spec + "\n\n" + planBlockText)))
+	if len(sink.plans) != 1 || len(sink.specs) != 0 {
+		t.Errorf("spec then plan: plans = %d, specs = %d, want the plan only", len(sink.plans), len(sink.specs))
+	}
+	if len(sink.finals) != 1 || sink.finals[0] != "Prose." {
+		t.Errorf("finals = %q, want both blocks stripped", sink.finals)
+	}
+
+	sink = &captureSink{}
+	newChunkForwarder(sink).handleLine([]byte(assistantLine(planBlockText + "\n\n" + spec)))
+	if len(sink.plans) != 0 || len(sink.specs) != 1 {
+		t.Errorf("plan then spec: plans = %d, specs = %d, want the spec only", len(sink.plans), len(sink.specs))
+	}
+}
+
+// A streamed task-plan block is held back from the chunks, so its JSON never
+// shows while it streams; the prose around it streams as usual.
+func TestForwarder_StreamedPlanHidden(t *testing.T) {
+	sink := &captureSink{}
+	fwd := newChunkForwarder(sink)
+	full := "Here is the plan.\n\n" + planBlockText + "\nDone."
+	for i := 0; i < len(full); i += 7 {
+		fwd.handleLine([]byte(partialLine(full[i:min(i+7, len(full))])))
+	}
+	fwd.handleLine([]byte(assistantLine(full)))
+
+	if got := strings.Join(sink.chunks, ""); got != "Here is the plan.\n\nDone." {
+		t.Errorf("streamed chunks = %q, want the prose without the plan", got)
+	}
+	if len(sink.plans) != 1 {
+		t.Errorf("plans = %d, want 1", len(sink.plans))
+	}
+	if len(sink.finals) != 1 || strings.Contains(sink.finals[0], "task-plan") {
+		t.Errorf("finals = %q, want one without the plan", sink.finals)
 	}
 }
