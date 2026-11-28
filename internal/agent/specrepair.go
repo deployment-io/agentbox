@@ -7,8 +7,10 @@ import (
 	"sync"
 )
 
-// specRepairIO wraps a session's InteractiveIO so that a task-spec block
-// the agent broke (ForwardSpecProblem) doesn't fail silently. RunInteractive
+// specRepairIO wraps a session's InteractiveIO so that a task-spec or
+// task-plan block the agent broke (ForwardSpecProblem, ForwardPlanProblem)
+// doesn't fail silently; the two are handled alike, and below "spec" covers
+// both. RunInteractive
 // puts it around every session's IO, so it is driver-agnostic: it sees only
 // the sink calls and NextUserMessage, never a wire protocol.
 //
@@ -31,10 +33,12 @@ type specRepairIO struct {
 	repairs chan UserMessage
 
 	mu sync.Mutex
-	// unreadable is set by ForwardSpecProblem and cleared by
-	// ForwardSpecUpdate; problem is the latest problem reported.
+	// unreadable is set by ForwardSpecProblem / ForwardPlanProblem and
+	// cleared by ForwardSpecUpdate / ForwardPlanUpdate; problem is the latest
+	// problem reported and block the kind of block it was about.
 	unreadable bool
 	problem    string
+	block      blockKind
 	// problemSeen is set by ForwardSpecProblem and cleared only at a turn
 	// end, so a ForwardSpecUpdate in between (e.g. an older valid block
 	// forwarded just before a newer broken one) never releases a held user
@@ -64,14 +68,40 @@ func newSpecRepairIO(inner InteractiveIO) *specRepairIO {
 	return &specRepairIO{InteractiveIO: inner, repairs: make(chan UserMessage, 1), changed: make(chan struct{})}
 }
 
+// blockKind is which block a problem was about.
+type blockKind int
+
+const (
+	specBlock blockKind = iota
+	planBlock
+)
+
+// name is the block's fence word, for logs.
+func (k blockKind) name() string {
+	if k == planBlock {
+		return "task-plan"
+	}
+	return "task-spec"
+}
+
+// jsonHint ends both correction texts.
+const jsonHint = "as valid JSON — inside JSON strings, escape double quotes as \\\" or use single quotes instead. Don't repeat the rest of your answer."
+
 // correctionText is the correction turn sent to the agent.
-func correctionText(problem string) string {
+func correctionText(k blockKind, problem string) string {
+	if k == planBlock {
+		return "Your last message's task-plan block couldn't be read, so the user can't see the plan: " + problem +
+			". Re-send the complete task-plan block, fixed, " + jsonHint
+	}
 	return "Your last message's task-spec block couldn't be read, so the user can't see the spec: " + problem +
-		". Re-send the complete task-spec block as valid JSON — inside JSON strings, escape double quotes as \\\" or use single quotes instead. Don't repeat the rest of your answer."
+		". Re-send the complete task-spec block " + jsonHint
 }
 
 // noticeText is the assistant message shown when the correction didn't help.
-func noticeText(problem string) string {
+func noticeText(k blockKind, problem string) string {
+	if k == planBlock {
+		return "The Assistant's plan couldn't be read (" + problem + "), so it isn't shown. Ask the Assistant to re-send the plan."
+	}
 	return "The Assistant's spec couldn't be read (" + problem + "), so it isn't shown. Ask the Assistant to re-send the spec."
 }
 
@@ -82,20 +112,41 @@ func (r *specRepairIO) signal() {
 }
 
 func (r *specRepairIO) ForwardSpecUpdate(s SpecSnapshot) error {
-	r.mu.Lock()
-	r.unreadable = false
-	r.mu.Unlock()
+	r.readable()
 	return r.InteractiveIO.ForwardSpecUpdate(s)
 }
 
+func (r *specRepairIO) ForwardPlanUpdate(p PlanSnapshot) error {
+	r.readable()
+	return r.InteractiveIO.ForwardPlanUpdate(p)
+}
+
 func (r *specRepairIO) ForwardSpecProblem(problem string) error {
+	r.unreadableBlock(specBlock, problem)
+	return r.InteractiveIO.ForwardSpecProblem(problem)
+}
+
+func (r *specRepairIO) ForwardPlanProblem(problem string) error {
+	r.unreadableBlock(planBlock, problem)
+	return r.InteractiveIO.ForwardPlanProblem(problem)
+}
+
+// readable records that a valid spec or plan arrived.
+func (r *specRepairIO) readable() {
+	r.mu.Lock()
+	r.unreadable = false
+	r.mu.Unlock()
+}
+
+// unreadableBlock records a block's problem.
+func (r *specRepairIO) unreadableBlock(k blockKind, problem string) {
 	r.mu.Lock()
 	r.unreadable = true
 	r.problemSeen = true
 	r.problem = problem
+	r.block = k
 	r.signal()
 	r.mu.Unlock()
-	return r.InteractiveIO.ForwardSpecProblem(problem)
 }
 
 func (r *specRepairIO) ForwardTurnEnd() error {
@@ -118,9 +169,10 @@ func (r *specRepairIO) ForwardTurnEnd() error {
 	r.repairing = true
 	r.signal()
 	r.count++
-	msg := UserMessage{ID: fmt.Sprintf("spec-repair-%d", r.count), Text: correctionText(r.problem)}
+	msg := UserMessage{ID: fmt.Sprintf("spec-repair-%d", r.count), Text: correctionText(r.block, r.problem)}
+	block := r.block
 	r.mu.Unlock()
-	fmt.Fprintf(os.Stderr, "[agentbox] task-spec unreadable; holding the turn end and sending correction turn %s\n", msg.ID)
+	fmt.Fprintf(os.Stderr, "[agentbox] %s unreadable; holding the turn end and sending correction turn %s\n", block.name(), msg.ID)
 	select {
 	case r.repairs <- msg:
 	default:
@@ -135,7 +187,7 @@ func (r *specRepairIO) ForwardTurnEnd() error {
 // held and repairing set; it unlocks mu.
 func (r *specRepairIO) release() error {
 	r.repairing = false
-	notice, problem := r.unreadable, r.problem
+	notice, problem, block := r.unreadable, r.problem, r.block
 	r.unreadable, r.problemSeen, r.problem = false, false, ""
 	r.signal()
 	// A correction the agent never received is moot now.
@@ -145,8 +197,8 @@ func (r *specRepairIO) release() error {
 	}
 	r.mu.Unlock()
 	if notice {
-		fmt.Fprintf(os.Stderr, "[agentbox] task-spec still unreadable after the correction turn; showing a notice\n")
-		text := noticeText(problem)
+		fmt.Fprintf(os.Stderr, "[agentbox] %s still unreadable after the correction turn; showing a notice\n", block.name())
+		text := noticeText(block, problem)
 		_ = r.InteractiveIO.ForwardChunk(AssistantChunk{Text: text})
 		_ = r.InteractiveIO.ForwardFinal(AssistantMessage{Text: text})
 	}

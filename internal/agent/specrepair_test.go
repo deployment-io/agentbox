@@ -61,6 +61,14 @@ func (f *recordingIO) ForwardSpecProblem(p string) error {
 	f.record("problem:" + p)
 	return nil
 }
+func (f *recordingIO) ForwardPlanUpdate(p PlanSnapshot) error {
+	f.record("plan:" + p.Tasks[0].Key)
+	return nil
+}
+func (f *recordingIO) ForwardPlanProblem(p string) error {
+	f.record("plan-problem:" + p)
+	return nil
+}
 func (f *recordingIO) ForwardRepoSuggestion(RepoSuggestion) error {
 	f.record("suggestion")
 	return nil
@@ -398,4 +406,41 @@ func TestSpecRepair_UserMessageReleasedWhenFixedTurnEnds(t *testing.T) {
 		t.Fatal("u2 never delivered after the fixed turn ended")
 	}
 	assertEvents(t, inner, "problem:"+testProblem, "spec:T", "turn_end")
+}
+
+// A broken task-plan block gets one correction turn naming task-plan; a valid
+// plan in the correction turn releases the held turn end with no notice.
+func TestSpecRepair_PlanProblemCorrectedByValidPlan(t *testing.T) {
+	inner := newRecordingIO()
+	r := newSpecRepairIO(inner)
+
+	_ = r.ForwardChunk(AssistantChunk{Text: "answer"})
+	_ = r.ForwardPlanProblem(testProblem)
+	_ = r.ForwardFinal(AssistantMessage{Text: "answer"})
+	_ = r.ForwardTurnEnd()
+	assertEvents(t, inner, "chunk:answer", "plan-problem:"+testProblem, "final:answer")
+
+	m := nextMsg(t, r)
+	want := "Your last message's task-plan block couldn't be read, so the user can't see the plan: " + testProblem +
+		`. Re-send the complete task-plan block, fixed, as valid JSON — inside JSON strings, escape double quotes as \" or use single quotes instead. Don't repeat the rest of your answer.`
+	if m.ID != "spec-repair-1" || m.Text != want {
+		t.Errorf("correction = %+v\nwant text\n  %s", m, want)
+	}
+
+	_ = r.ForwardPlanUpdate(PlanSnapshot{Tasks: []PlanTask{{Key: "a"}}})
+	_ = r.ForwardTurnEnd()
+	assertEvents(t, inner, "chunk:answer", "plan-problem:"+testProblem, "final:answer", "plan:a", "turn_end")
+}
+
+func TestSpecRepair_PlanStillBrokenShowsPlanNotice(t *testing.T) {
+	inner := newRecordingIO()
+	r := newSpecRepairIO(inner)
+
+	_ = r.ForwardPlanProblem(testProblem)
+	_ = r.ForwardTurnEnd()
+	_ = nextMsg(t, r)
+	_ = r.ForwardPlanProblem("p2")
+	_ = r.ForwardTurnEnd()
+	notice := "The Assistant's plan couldn't be read (p2), so it isn't shown. Ask the Assistant to re-send the plan."
+	assertEvents(t, inner, "plan-problem:"+testProblem, "plan-problem:p2", "chunk:"+notice, "final:"+notice, "turn_end")
 }

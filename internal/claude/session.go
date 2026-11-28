@@ -37,6 +37,7 @@ func (d *Driver) RunSession(ctx context.Context, cfg *config.Config, sess *agent
 	// Read agent stdout: tee raw bytes to the human log formatter while
 	// scanning complete lines for the structured forwarder.
 	fwd := newChunkForwarder(sess.IO)
+	fwd.maxPlanTasks = cfg.MaxPlanTasks
 	scanner := bufio.NewScanner(io.TeeReader(sess.Stdout, humanFmt))
 	const maxLine = 10 * 1024 * 1024 // tool inputs / result summaries can be large
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLine)

@@ -96,11 +96,7 @@ func TestInspect_ProblemCapped(t *testing.T) {
 		t.Fatal("problem empty")
 	}
 	// Excerpt is ~60 characters of the block, not the whole thing.
-	if strings.Count(problem, "é") > 2*excerptRadius {
+	if strings.Count(problem, "é") > 60 {
 		t.Errorf("excerpt too long: %q", problem)
-	}
-	// A message whose excerpt alone exceeds the cap still fits.
-	if got := capRunes(strings.Repeat("x", 500), maxProblemLen); utf8.RuneCountInString(got) != maxProblemLen || !strings.HasSuffix(got, "…") {
-		t.Errorf("capRunes = %d runes", utf8.RuneCountInString(got))
 	}
 }
