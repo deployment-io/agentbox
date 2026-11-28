@@ -153,8 +153,7 @@ func validate(p parsedPlan, maxTasks int) string {
 		if broken := validateEdge(e, keys, next); broken != "" {
 			return broken
 		}
-		from := strings.TrimSpace(e.From)
-		next[from] = append(next[from], strings.TrimSpace(e.To))
+		next[e.From] = append(next[e.From], e.To)
 	}
 	if c := cycle(p.Tasks, next); c != nil {
 		return "the edges form a cycle: " + strings.Join(c, " → ")
@@ -163,10 +162,12 @@ func validate(p parsedPlan, maxTasks int) string {
 }
 
 // validateTask checks the i-th (0-based) Task and adds its key to keys.
+// Keys are compared and measured as written, untrimmed, as ValidatePlan
+// does: deployment-server stores them so and matches edges against them.
 func validateTask(i int, t parsedTask, keys map[string]bool) string {
-	key := strings.TrimSpace(t.Key)
+	key := t.Key
 	switch {
-	case key == "":
+	case strings.TrimSpace(key) == "":
 		return fmt.Sprintf("Task %d: key is empty", i+1)
 	case utf8.RuneCountInString(key) > maxKeyRunes:
 		return fmt.Sprintf("Task %d: key is longer than %d characters", i+1, maxKeyRunes)
@@ -197,9 +198,8 @@ func validateTask(i int, t parsedTask, keys map[string]bool) string {
 // validateEdge checks e against the plan's keys and the edges before it
 // (next, from → tos).
 func validateEdge(e parsedEdge, keys map[string]bool, next map[string][]string) string {
-	from, to := strings.TrimSpace(e.From), strings.TrimSpace(e.To)
+	from, to := e.From, e.To
 	name := fmt.Sprintf("edge %s → %s", from, to)
-	reason := strings.TrimSpace(e.Reason)
 	switch {
 	case !keys[from]:
 		return fmt.Sprintf("%s: %s is not a Task of the plan", name, from)
@@ -209,9 +209,9 @@ func validateEdge(e parsedEdge, keys map[string]bool, next map[string][]string) 
 		return name + ": a Task can't wait for itself"
 	case e.When != whenMerge:
 		return fmt.Sprintf("%s: when must be %q", name, whenMerge)
-	case reason == "":
+	case strings.TrimSpace(e.Reason) == "":
 		return name + ": reason is empty"
-	case utf8.RuneCountInString(reason) > maxReasonRunes:
+	case utf8.RuneCountInString(e.Reason) > maxReasonRunes:
 		return fmt.Sprintf("%s: reason is longer than %d characters", name, maxReasonRunes)
 	}
 	for _, n := range next[from] {
@@ -256,7 +256,7 @@ func cycle(tasks []parsedTask, next map[string][]string) []string {
 		return nil
 	}
 	for _, t := range tasks {
-		if k := strings.TrimSpace(t.Key); state[k] == unseen {
+		if k := t.Key; state[k] == unseen {
 			if c := visit(k); c != nil {
 				return c
 			}

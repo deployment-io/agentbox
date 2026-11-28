@@ -78,3 +78,33 @@ func TestStreamFilter_PassesProseImmediately(t *testing.T) {
 		t.Errorf("not a fence after all: Write = %q", got)
 	}
 }
+
+// The filter drops exactly what Blocks finds, however the text is split:
+// what it lets through is the text with every block cut out, with the
+// newline ending its closing fence (the filter drops whole lines).
+func TestStreamFilter_MatchesBlocks(t *testing.T) {
+	f := NewFinder("task-plan")
+	block := "```task-plan\n{\"tasks\":[]}\n```\n"
+	for _, text := range []string{
+		"Prose.\n\n" + block + "After.",
+		"A\n```task-plan\nprose the agent wrote instead\n" + block + "B",
+		"```task-plan\n```task-plan\n" + block,
+		"A\n```task-plan\nnever closed\nB",
+		block + "B\n```task-plan\nC\n" + block + "D",
+		"```task-plan\n{}\n```",
+	} {
+		want := text
+		for _, b := range f.Blocks(text) {
+			end := b.End
+			if end < len(want) && want[end] == '\n' {
+				end++
+			}
+			want = want[:b.Start] + want[end:]
+		}
+		for _, pieces := range [][]string{{text}, strings.Split(text, "")} {
+			if got := streamAll(f.NewStreamFilter(), pieces...); got != want {
+				t.Errorf("%q in %d pieces: got %q, want %q", text, len(pieces), got, want)
+			}
+		}
+	}
+}

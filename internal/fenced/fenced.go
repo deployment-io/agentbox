@@ -89,7 +89,9 @@ func (f *Finder) LastStart(text string) int {
 // (an agent's streamed deltas), so a block never reaches the chat while it
 // streams. Lines are judged as Blocks judges them: an opening fence on a
 // line of its own starts hiding, a closing fence on a line of its own ends
-// it, and the block — both fences included — is dropped. A line that might
+// it, and the block — both fences included — is dropped. A second opening
+// before the first one closed shows the first and what followed it (Blocks
+// doesn't pair it either) and starts hiding again. A line that might
 // still become an opening fence is held until it is complete. Not safe for
 // concurrent use.
 type StreamFilter struct {
@@ -123,6 +125,12 @@ func (s *StreamFilter) Write(piece string) string {
 		line := s.line[:i]
 		s.line = s.line[i+1:]
 		switch {
+		case s.inBlock && s.f.openRe.MatchString(line):
+			// A new opening before the held one closed: as Blocks pairs
+			// them, the held opening isn't a block, so it and the text
+			// after it are shown, and the block starts here.
+			out.WriteString(s.held)
+			s.held = line + "\n"
 		case s.inBlock:
 			s.held += line + "\n"
 			if closeRe.MatchString(line) {

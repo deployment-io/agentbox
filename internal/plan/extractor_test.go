@@ -189,3 +189,16 @@ func TestInspect_ProblemIsOneLine(t *testing.T) {
 		t.Errorf("problem = %q, want %q", problem, want)
 	}
 }
+
+// Keys are matched as written, as deployment-server's ValidatePlan matches
+// them: "api " and "api" are two keys, and an edge must name one exactly.
+func TestInspect_KeysUntrimmed(t *testing.T) {
+	two := `{"tasks":[{"key":"api ","title":"A","repositories":["o/a"]},{"key":"api","title":"B","repositories":["o/b"]}],"edges":[]}`
+	if _, ok, problem := Inspect(block(two), 0); !ok || problem != "" {
+		t.Errorf("two keys differing by a space: ok %v, problem %q", ok, problem)
+	}
+	edge := `{"tasks":[{"key":"api ","title":"A","repositories":["o/a"]},{"key":"web","title":"B","repositories":["o/b"]}],"edges":[{"from":"api","to":"web","when":"merge","reason":"r"}]}`
+	if _, _, problem := Inspect(block(edge), 0); problem != "edge api → web: api is not a Task of the plan" {
+		t.Errorf("edge naming a trimmed key: problem %q", problem)
+	}
+}
