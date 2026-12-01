@@ -59,8 +59,9 @@ type Diff struct {
 type RepoDiff struct {
 	// Dir is the repository directory relative to the work dir.
 	Dir string
-	// Base is the commit the diff is against — the commit the repository was
-	// checked out at when the Step began.
+	// Base is the commit the diff is against — the repository's base commit:
+	// the commit the run started from or, when the run continued an open pull
+	// request, where its Task branch left the base branch.
 	Base string
 	// Paths is every changed path relative to the repository, sorted.
 	Paths []string
@@ -76,10 +77,13 @@ func (d Diff) Empty() bool {
 	return len(d.Paths) == 0
 }
 
-// Compute builds the diff of each repository's WORKING TREE against the commit
-// it was checked out at when the Step began.
+// Compute builds the diff of each repository's WORKING TREE against its base
+// commit: the commit the run started from or, when the run continued an open
+// pull request, where its Task branch left the base branch. The same function
+// computes this run's own changes (see ComputeThisRun) against the commit the
+// run started from.
 //
-// The baseline is the recorded start commit and never HEAD. An implementer
+// The baseline is a recorded commit and never HEAD. An implementer
 // committing its own work is explicitly supported (see
 // internal/agent/basecommits.go), and on that path HEAD already contains
 // everything the agent did — so a diff against it would be empty and the
@@ -140,6 +144,12 @@ func Write(workDir string, d *Diff) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("clearing %s: %w", dir, err)
 	}
+	return writeRepoFiles(dir, d)
+}
+
+// writeRepoFiles writes each repository's diff to <dir>/<repo dir>.diff and
+// records the path on the RepoDiff.
+func writeRepoFiles(dir string, d *Diff) error {
 	for i := range d.Repos {
 		r := &d.Repos[i]
 		file := filepath.Join(dir, r.Dir+".diff")
@@ -152,6 +162,40 @@ func Write(workDir string, d *Diff) error {
 		r.File = file
 	}
 	return nil
+}
+
+// ThisRunDirName is the directory under DirName that holds this run's own
+// changes on a re-run that continued an open pull request (see ComputeThisRun).
+// It lives inside DirName so Write clears it and Cleanup removes it.
+const ThisRunDirName = "this-run"
+
+// ComputeThisRun builds this run's own changes: each repository's working tree,
+// untracked files included and in full, against the commit THIS run started
+// from, and writes each non-empty one to <workDir>/.review/this-run/<dir>.diff.
+// It must run after Write, which clears .review.
+//
+// It is a hint about where to start, never the change under review, so every
+// failure — a starting commit the clone does not have, an unwritable file — is
+// returned for the caller to WARN about, after this-run has been removed so no
+// partial set of files can be mistaken for the whole of this run's change.
+func ComputeThisRun(workDir string, runBaseCommits map[string]string) (Diff, error) {
+	d, err := Compute(workDir, runBaseCommits)
+	if err == nil {
+		err = writeThisRun(workDir, &d)
+	}
+	if err != nil {
+		_ = os.RemoveAll(filepath.Join(workDir, DirName, ThisRunDirName))
+		return Diff{}, err
+	}
+	return d, nil
+}
+
+func writeThisRun(workDir string, d *Diff) error {
+	dir := filepath.Join(workDir, DirName, ThisRunDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	return writeRepoFiles(dir, d)
 }
 
 // Cleanup removes the diff directory. Safe to call when nothing was written.

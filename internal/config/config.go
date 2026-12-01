@@ -111,11 +111,26 @@ type Config struct {
 	ReviewPasses []string
 
 	// ReviewBaseCommits maps a repository directory (relative to WorkDir) to
-	// the commit it was checked out at when the Step began. THE BASELINE IS
-	// NOT HEAD: an implementer committing its own work is supported, and
-	// diffing against HEAD after that would show nothing at all. From the
-	// JSON object in REVIEW_BASE_COMMITS.
+	// its base commit: the commit the run started from or, when the run
+	// continued an open pull request, the commit where its Task branch left
+	// the base branch. THE BASELINE IS NOT HEAD: an implementer committing
+	// its own work is supported, and diffing against HEAD after that would
+	// show nothing at all. From the JSON object in REVIEW_BASE_COMMITS.
 	ReviewBaseCommits map[string]string
+
+	// ReviewRunBaseCommits maps each repository directory in
+	// ReviewBaseCommits to the commit THIS run started from. The runner sends
+	// it only on round 1 of a re-run that continued an open pull request, when
+	// ReviewBaseCommits is the branch's merge base and the diff against it
+	// also holds earlier runs' work. From the JSON object in
+	// REVIEW_RUN_BASE_COMMITS, review mode only.
+	//
+	// Fail-open, and all or nothing: it only tells the reviewer where to
+	// start, so malformed JSON, or a repository in ReviewBaseCommits with no
+	// commit here, ignores the whole variable with a warning. Using part of
+	// it would tell the reviewer the missing repositories did not change.
+	// Keys not in ReviewBaseCommits are dropped.
+	ReviewRunBaseCommits map[string]string
 
 	// ReviewReadOnlyMounts reports that the RUNNER mounted every repository
 	// read-only into this review container, so the working tree cannot be
@@ -553,6 +568,7 @@ func (c *Config) loadReviewInputs() error {
 		return fmt.Errorf("REVIEW_BASE_COMMITS names no repositories")
 	}
 	c.ReviewBaseCommits = commits
+	c.ReviewRunBaseCommits = parseReviewRunBaseCommits(os.Getenv("REVIEW_RUN_BASE_COMMITS"), commits)
 
 	// REVIEW_ROUND labels the round. Absent or unreadable means the first
 	// one — a wrong label is not worth failing a review over.
@@ -1256,6 +1272,37 @@ func parseReviewFixDiffs(raw, workDir string) map[string]string {
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+// parseReviewRunBaseCommits reads the JSON object in REVIEW_RUN_BASE_COMMITS:
+// repository directory → the commit this run started from, for exactly the
+// repositories in baseCommits.
+//
+// Every failure ignores the WHOLE variable with a warning rather than failing
+// the load: it only tells the reviewer where to start, and a review without it
+// reviews the whole change as always. A repository in baseCommits with no
+// (or a blank) commit here voids it too — a partial map would say the missing
+// repositories did not change in this run. Keys not in baseCommits are dropped.
+func parseReviewRunBaseCommits(raw string, baseCommits map[string]string) map[string]string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: ignoring malformed REVIEW_RUN_BASE_COMMITS: %v\n", err)
+		return nil
+	}
+	out := make(map[string]string, len(baseCommits))
+	for dir := range baseCommits {
+		sha := strings.TrimSpace(parsed[dir])
+		if sha == "" {
+			fmt.Fprintf(os.Stderr, "warning: ignoring REVIEW_RUN_BASE_COMMITS: it has no commit for repository %q\n", dir)
+			return nil
+		}
+		out[dir] = sha
 	}
 	return out
 }
