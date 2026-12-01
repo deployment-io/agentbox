@@ -44,6 +44,7 @@ func setEnv(t *testing.T, want map[string]string) {
 		"REVIEW_VERIFY_RESULT",
 		"REVIEW_EFFORT",
 		"REVIEW_FIX_DIFFS",
+		"REVIEW_RUN_BASE_COMMITS",
 		"QA_SPEC",
 		"QA_REPOSITORIES",
 		"QA_TARGET",

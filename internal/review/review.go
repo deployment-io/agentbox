@@ -25,6 +25,12 @@ type Plan struct {
 	Coverage []Coverage
 	Diff     Diff
 
+	// ThisRun is this run's own changes on round 1 of a re-run that
+	// continued an open pull request (see ComputeThisRun): nil when they were
+	// not computed. Only the prompt reads it; pass selection, coverage and
+	// the changed-path list use Diff, the whole change.
+	ThisRun *Diff
+
 	// Open is the previous round's still-open must-fix findings, as the
 	// runner supplied them. Carried on the plan so the extractor can bound
 	// the status list to the keys that were actually asked about.
@@ -59,10 +65,27 @@ func Build(cfg *config.Config) (Plan, error) {
 		if err := Write(cfg.WorkDir, &plan.Diff); err != nil {
 			return Plan{}, err
 		}
+		plan.ThisRun = thisRunDiff(cfg)
 		plan.Prompt = buildPrompt(cfg, plan)
 	}
 	plan.Coverage = BuildCoverage(passes, skipped)
 	return plan, nil
+}
+
+// thisRunDiff computes this run's own changes when the runner sent where this
+// run started (REVIEW_RUN_BASE_COMMITS) and this is round 1. A failure is a
+// warning, never a failed round: the main diff already holds the whole change,
+// and this only says where to start reading it.
+func thisRunDiff(cfg *config.Config) *Diff {
+	if cfg.ReviewRound != 1 || len(cfg.ReviewRunBaseCommits) == 0 {
+		return nil
+	}
+	d, err := ComputeThisRun(cfg.WorkDir, cfg.ReviewRunBaseCommits)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: review: not pointing the reviewer at this run's own changes: %v\n", err)
+		return nil
+	}
+	return &d
 }
 
 // FailedCoverage is the coverage record for a round that could not run: every
@@ -274,7 +297,7 @@ func buildPrompt(cfg *config.Config, plan Plan) string {
 	}
 
 	b.WriteString("\n\n[The change under review]\n")
-	b.WriteString(fmt.Sprintf("The complete diff of each repository against the commit it was checked out at when the Step began has been written to a file under %s. READ EVERY DIFF FILE IN FULL, with your file-reading tool, before starting the first pass: the file IS the change, and a pass that has not read it has reviewed nothing. Read a large file in pages rather than skipping it. These files sit outside every repository and are not part of the change. The repositories themselves are checked out under %s, so open any file the diff touches when you need its surroundings, and search the workspace for the callers of anything the diff changes.\n", filepath.Join(cfg.WorkDir, DirName), cfg.WorkDir))
+	b.WriteString(fmt.Sprintf("The complete diff of each repository against its base commit (the commit named beside it below) has been written to a file under %s. READ EVERY DIFF FILE IN FULL, with your file-reading tool, before starting the first pass: the file IS the change, and a pass that has not read it has reviewed nothing. Read a large file in pages rather than skipping it. These files sit outside every repository and are not part of the change. The repositories themselves are checked out under %s, so open any file the diff touches when you need its surroundings, and search the workspace for the callers of anything the diff changes.\n", filepath.Join(cfg.WorkDir, DirName), cfg.WorkDir))
 	for _, r := range plan.Diff.Repos {
 		b.WriteString(fmt.Sprintf("\n- repository %s (against %s): %s (%d bytes), %d changed file(s)\n", r.Dir, shortSHA(r.Base), r.File, len(r.Text), len(r.Paths)))
 		for i, p := range r.Paths {
@@ -288,6 +311,8 @@ func buildPrompt(cfg *config.Config, plan Plan) string {
 
 	if cfg.ReviewRound > 1 {
 		b.WriteString(fixDiffSection(cfg.ReviewFixDiffs))
+	} else {
+		b.WriteString(thisRunSection(plan.ThisRun))
 	}
 	b.WriteString(previousIssuesSection(cfg.ReviewOpenFindings))
 	b.WriteString(buildAndTestSection(cfg))
@@ -334,6 +359,35 @@ func fixDiffSection(diffs map[string]string) string {
 		b.WriteString(fmt.Sprintf("- repository %s: %s (%d bytes)\n", dir, diffs[dir], size))
 	}
 	b.WriteString("Repositories not listed here were not changed by the last fix.\n")
+	return b.String()
+}
+
+// thisRunSection points round 1 of a re-run that continued an open pull
+// request at this run's OWN changes. The main diff files are against where the
+// Task branch left the base branch, so they hold earlier runs' work too; this
+// run's changes are where it most likely broke something, but the passes
+// still run over the whole change.
+//
+// Empty when this run's changes were not computed, so a round without them
+// gets exactly the prompt it always did. Lines mirror the change index: the
+// absolute file path and the diff's size in bytes, sorted by directory.
+func thisRunSection(d *Diff) string {
+	if d == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n[What this run changed]\n")
+	b.WriteString("This is a re-run of a Task whose branch already had changes. The diff files above cover all of them, from this run and earlier ones.\n")
+	if len(d.Repos) > 0 {
+		b.WriteString("This run's own changes, and nothing else, are in the files below. Read them FIRST, in full, and look for anything they broke or introduced. Then run the passes over the whole change as usual: these files are where to start, not a replacement for the full diff.\n")
+		for _, r := range d.Repos {
+			b.WriteString(fmt.Sprintf("- repository %s: %s (%d bytes)\n", r.Dir, r.File, len(r.Text)))
+		}
+		b.WriteString("Repositories not listed here were not changed by this run.\n")
+	} else {
+		b.WriteString("This run changed no files. Run the passes over the whole change as usual.\n")
+	}
+	b.WriteString("The whole change can also include dependency updates deployment.io made before a run (manifests, lock files and vendored copies). Review them like the rest of the change, but don't report one as out of scope only because the spec doesn't ask for it.\n")
 	return b.String()
 }
 

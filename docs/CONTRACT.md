@@ -216,15 +216,42 @@ whole change as usual. One line per repository, sorted by directory:
 here were not changed by the last fix." On round 1, or with no usable entries,
 the prompt is exactly what it is without the variable.
 
+**A re-run of a continued pull request starts from what this run changed.**
+When `REVIEW_ROUND` is 1, `REVIEW_RUN_BASE_COMMITS` is usable and at least one
+pass runs, agentbox diffs each repository's working tree (untracked files
+included, in full) against the commit this run started from and writes each
+non-empty diff to `<WORK_DIR>/.review/this-run/<repository dir>.diff`, after
+the main diff files; the end-of-run cleanup removes them with the rest. The
+prompt then carries a `[What this run changed]` section in the place
+`[What the last fix changed]` takes on later rounds: after the change index and
+before `[Previously reported issues — check each one]`. It says this is a
+re-run of a Task whose branch already had changes and that the diff files
+above cover all of them. When this run changed at least one repository, it
+tells the reviewer to read this run's own files first and in full, to look for
+anything they broke or introduced, and then to run the passes over the whole
+change as usual, with one line per repository sorted by directory —
+`- repository <dir>: <path> (<n> bytes)` — followed by "Repositories not listed
+here were not changed by this run."; when this run changed nothing, it says so.
+Either way it ends by noting that the whole change can include dependency
+updates deployment.io made before a run, to be reviewed like the rest and not
+reported as out of scope only because the spec does not ask for them. If this
+run's diff cannot be computed or written (for example, a starting commit the
+clone does not have), agentbox prints a warning to stderr, removes
+`.review/this-run` and carries on without the section; a failure in the main
+diff still fails the round. Pass selection, coverage, the changed-path list and
+the empty-diff skip always use the main diff. Without the variable, or on any
+later round, the prompt has no such section.
+
 | Variable | Description |
 |---|---|
 | `AGENT_MODE` | `batch` (default), `interactive`, `review` or `qa` (see [QA mode](#qa-mode)). Any other value is rejected at startup with `invalid AGENT_MODE "<value>": must be …`. |
 | `REVIEW_SPEC` | What the change is meant to achieve — JSON of the task spec, or the prose description when there is no structured spec. Passed into the prompt verbatim; agentbox does not parse it. Optional: without it the change is judged on its own terms and the `spec` pass is skipped (`no spec for this change`). |
 | `REVIEW_PASSES` | Comma-separated focused passes to run, e.g. `security,correctness,spec`. Order is honoured. The passes this image can run are `security`, `correctness`, `spec` (spec conformance: does the change do what `REVIEW_SPEC` asks — its acceptance criteria, its goal, and nothing out of scope or unrequested; reported under the parameter `spec conformance`) and `deploy` (deploy readiness: will the change deploy and run the way the organization deploys it, judged against `<WORK_DIR>/context/services.json`; reported under the parameter `deploy readiness`). A name this image cannot run is dropped with a warning on stderr — every accepted pass must map to a review parameter, or its findings would arrive under a parameter no consumer can read. Empty / unset — or emptied by that filter — means `security,correctness`: `spec` runs only when the runner asks for it, so a runner that predates it gets the same review as before. |
-| `REVIEW_BASE_COMMITS` | **Required in review mode.** JSON object mapping each repository directory relative to `WORK_DIR` to the commit it was checked out at when the Step began, e.g. `{"0-acme/api":"9fceb02…"}`. Each key must be a relative path that stays inside `WORK_DIR`; `..` and absolute paths are rejected at startup. THE BASELINE IS NOT HEAD: an agent may commit its own work, and diffing against HEAD on that path shows nothing at all. |
+| `REVIEW_BASE_COMMITS` | **Required in review mode.** JSON object mapping each repository directory relative to `WORK_DIR` to its base commit — the commit the run started from or, when the run continued an open pull request, the commit where its Task branch left the base branch (the merge base) — e.g. `{"0-acme/api":"9fceb02…"}`. The diff under review is against it, so on a continued pull request it holds earlier runs' work as well as this run's. Each key must be a relative path that stays inside `WORK_DIR`; `..` and absolute paths are rejected at startup. THE BASELINE IS NOT HEAD: an agent may commit its own work, and diffing against HEAD on that path shows nothing at all. |
 | `REVIEW_ROUND` | 1-based round number within one Step's review. Optional; absent or unreadable means `1`. |
 | `REVIEW_OPEN_FINDINGS` | JSON array of the must-fix findings the PREVIOUS round left open, e.g. `[{"key":"sec-unauthenticated-env-dump-app-js","parameter":"security","severity":"critical","location":"0-acme/api/app.js","what":"GET /env returns all of process.env with no auth"}]`. Optional — absent on round 1, supplied by the runner on rounds 2 and 3. Present but unparseable fails the load, the way a malformed `REVIEW_BASE_COMMITS` does: a round that silently dropped the list could report the change clean while every one of them still stands. An entry with no `key` is dropped, because the key is how the status comes back. |
 | `REVIEW_FIX_DIFFS` | JSON object mapping a repository directory relative to `WORK_DIR` (the same keys as `REVIEW_BASE_COMMITS`) to the path, inside the container, of a file holding the diff the LAST fix run made to that repository, e.g. `{"0-acme/api":"/work/.review-fix/0-acme__api.diff"}`. Optional — the deployment.io runner sends it only on the round directly after a kept fix, and only for repositories the fix changed. **Fail-open**: malformed JSON prints `warning: ignoring malformed REVIEW_FIX_DIFFS` to stderr and is ignored; an entry whose directory is not a relative path inside `WORK_DIR`, whose path is not under `WORK_DIR`, or whose path is not a readable regular file is dropped with a warning. It never fails the load — a review without fix diffs reviews the whole change, as always. Used only when `REVIEW_ROUND` > 1 (see above). Review mode only. Stripped from the agent's environment. |
+| `REVIEW_RUN_BASE_COMMITS` | JSON object mapping each repository directory in `REVIEW_BASE_COMMITS` (exactly the same keys) to the commit THIS run started from, e.g. `{"0-acme/api":"4b825dc…"}`. Optional — the deployment.io runner sends it only on round 1 (`REVIEW_ROUND=1`), and only when at least one repository continued an open pull request. **Fail-open, all or nothing**: malformed JSON, or a repository in `REVIEW_BASE_COMMITS` with a missing or blank commit, ignores the whole variable with a warning on stderr — using only part of it would say the missing repositories did not change. Keys not in `REVIEW_BASE_COMMITS` are ignored. It never fails the load. Used only on round 1 (see above). Review mode only. Stripped from the agent's environment. |
 
 **Pass selection is cost-gated by what the diff touches.** A diff whose every
 changed path is documentation (`*.md`, `*.mdx`, `*.rst`, `*.txt`, `LICENSE`,
