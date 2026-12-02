@@ -194,6 +194,14 @@ That's it. The Driver + OutputParser abstractions handle the rest.
 - **No `GOWORK=off` needed** when running tests locally inside this
   repo — the parent workspace's `go.work` includes `agentbox/feature_tasks`.
 
+## What to test
+
+- Test behaviour that could break without anyone noticing: logic, ordering, error and failure paths, data passed between components (for example the server and the dashboard), and races such as a late answer replacing a newer one.
+- Don't add tests that only repeat fixed text, labels or styling, unless other code reads that text: API error messages a client compares, JSON keys, or prompt sections that something parses.
+- Extend existing tests and helpers before adding new files. Use one test over a table of cases instead of several near-identical tests.
+- Every new test must fail if the change it covers is undone.
+- If a Task's spec lists tests, follow the spec.
+
 ## Testing Strategy
 
 | Layer | What's tested | Where |
