@@ -5,7 +5,8 @@ page of a deployment.io Task's preview in headless Chromium, runs a short list
 of steps and assertions, and reports what the browser saw as structured text
 — page errors, failed requests, blocked navigations, timings and the start of
 the page's visible text. When asked, it also leaves a screenshot of the page
-the check ended on ([`/io/screenshot.jpg`](#screenshot); added in 1.6.0).
+the check ended on ([`/io/screenshot.jpg`](#screenshot); added in 1.6.0),
+scrolled to the element a passing check's assertions matched (1.7.0).
 Static sites only; Chromium only. A check may first
 sign in as one of a backend preview's seeded test users
 ([Sign-in](#sign-in)).
@@ -332,7 +333,7 @@ then rename) and exits. With `"screenshot": true` it may also leave
 | `blocked_navigations` | Main-frame navigations — link clicks, redirects, gotos — to a host outside `allowed_hosts`, and new windows (`window.open` without a target or with one naming no frame, links and forms with a target). `window.open(url, '_self')` (or `_top`, `_parent`, an iframe's name) navigates in place and is only blocked when `url` is outside `allowed_hosts`. Each blocked navigation makes the step running at the time fail; one that happens after its step finished (a timer it set, while a later step or the assertions run) fails every step that ran on the page it happened on, since any of them may have scheduled it. A blocked main-frame navigation leaves Chromium's error page in the tab (`final_url` `chrome-error://chromewebdata/`), so the steps and assertions after it run against that page. |
 | `blocked_requests` | Requests a [read-only](#read-only) check refused, in the order they were refused: `url`, `method` (the request's method as the page or worker sent it, or `WEBSOCKET`, `SHAREDWORKER`, `WEBTRANSPORT` or `WEBRTC` for a refused channel). Always present, in an `error` result too: `[]` when there were none or `read_only` is not `true`. An `error` result lists what was refused before the check stopped, except when the entrypoint wrote it itself (invalid input, the script timed out or wrote no valid result), which leaves it `[]`. Added in 1.3.0 (`schema_version` stays 1). |
 | `sign_in` | Only with a `sign_in` input, in a `completed` result (an `error` result has none): `{"signed_in": true \| false, "reason": "…", "signed_out_on_load": true \| false, "failed_requests": […], "refused_cookies": […]}`. `reason` only when `signed_in` is `false`, `signed_out_on_load` only when it is `true`; `failed_requests` (the sign-in's own, as `failed_requests`) and `refused_cookies` (`{"host", "name", "reason"}`) always, maybe empty. See [Sign-in](#sign-in). Added in 1.5.0 (`schema_version` stays 1). |
-| `screenshot` | Only with `"screenshot": true`, in a `completed` result whose `/io/screenshot.jpg` was written: `{"width": W, "height": H}`, the image's size in pixels (the viewport's CSS size, e.g. `412`×`839` for `mobile`). See [Screenshot](#screenshot). Added in 1.6.0 (`schema_version` stays 1). |
+| `screenshot` | Only with `"screenshot": true`, in a `completed` result whose `/io/screenshot.jpg` was written: `{"width": W, "height": H}`, the image's size in pixels (the viewport's CSS size, e.g. `412`×`839` for `mobile`), and `"scrolled_to_assertion": N` when the page was scrolled to assertion `N`'s element (0-based) before it was taken. See [Screenshot](#screenshot). Added in 1.6.0 (`schema_version` stays 1); `scrolled_to_assertion` added in 1.7.0. |
 | `screenshot_error` | Only with `"screenshot": true`, in a `completed` result that has no screenshot, instead of `screenshot`: `not enough time left` (less than 1 s of the budget was left), `the page could not be captured` (the browser failed to take it), or `too large` (it was over 1 MiB). Never decides the verdict. Added in 1.6.0. |
 | `timings_ms` | `dom_content_loaded` and `load` (Navigation Timing) and `lcp` (Largest Contentful Paint) of the first load, in ms. `lcp` is omitted when the browser reports none. |
 | `dom_text_snippet` | The start of `document.body.innerText` at the end. **Untrusted page content.** |
@@ -373,9 +374,20 @@ the page the check ended on, taken after `final_url`, `dom_text_snippet`
 and `outline` were read — the page as it failed when a step or assertion
 failed, and the sign-in page as it was left when the sign-in failed.
 
-- JPEG, quality 70, of the viewport only (content below the fold is not in
-  it), at the viewport's CSS size (a `mobile` check is 412×839, not its
+- JPEG, quality 70, of the viewport only, at the viewport's CSS size (a `mobile` check is 412×839, not its
   device pixels), with animations stopped and the caret hidden.
+- Scrolled to the proof of a passing check (added in 1.7.0). An assertion
+  can pass on an element below the fold, which a viewport screenshot would
+  not show. So when every step was `ok`, every assertion `passed`, and none
+  of the elements the `text_visible` and `selector_visible` assertions
+  matched is mostly in view (at least half of its box, each side capped at
+  the viewport's), the page is scrolled to the first of those elements
+  before the screenshot, and `screenshot` has `scrolled_to_assertion`, that
+  assertion's 0-based index. A failing check, one without such an
+  assertion, or one whose proof is already in view is left where it was. The
+  scroll happens after `final_url`, `dom_text_snippet` and `outline` were
+  read, keeps 1 s of the budget for the screenshot, and takes at most 2 s;
+  when it does not work the screenshot is taken where the page was.
 - At most 1 MiB. A larger one is dropped and the result says
   `"screenshot_error": "too large"`.
 - Taken only when at least 1 s of the check's budget is left, and given at
@@ -418,6 +430,19 @@ device pixels:
   "final_url": "https://example.com/",
   "viewport": {"width": 412, "height": 839, "preset": "mobile", "mobile": true},
   "screenshot": {"width": 412, "height": 839}
+}
+```
+
+When that check also has a `text_visible` assertion on text below the fold,
+the page is scrolled to it first and the result says so:
+
+```json
+{
+  "schema_version": 1,
+  "status": "completed",
+  "verdict": "pass",
+  "assertions": [{"index": 0, "type": "text_visible", "passed": true, "detail": "visible"}],
+  "screenshot": {"width": 412, "height": 839, "scrolled_to_assertion": 0}
 }
 ```
 

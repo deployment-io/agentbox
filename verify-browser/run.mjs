@@ -49,6 +49,8 @@ import {
   isAllowedUrl,
   isReadOnlyMethod,
   jpegSize,
+  mostlyInView,
+  proofAssertion,
   normalizeInput,
   oneLine,
   pickSignInFields,
@@ -88,6 +90,14 @@ const SIGN_IN_FIELD_TIMEOUT_MS = 5000;
 const SCREENSHOT_MIN_MS = 1000;
 const SCREENSHOT_TIMEOUT_MS = 5000;
 const SCREENSHOT_QUALITY = 70;
+// Scrolling a passing check's proof into view (scrollToProof) runs only with
+// at least SCREENSHOT_MIN_MS + SCROLL_MIN_MS of the budget left, so the
+// screenshot keeps its own, and takes at most SCROLL_TIMEOUT_MS in all.
+// SCROLL_SETTLE_MS lets content the scroll reveals (lazy images, sticky
+// headers) settle before the screenshot.
+const SCROLL_MIN_MS = 500;
+const SCROLL_TIMEOUT_MS = 2000;
+const SCROLL_SETTLE_MS = 300;
 
 // OUTLINE_RAW_MAX bounds how many visible elements readOutline hands back;
 // lib.mjs's buildOutline keeps CAPS.outlineEntries of them.
@@ -250,10 +260,60 @@ async function checkInBrowser(browser, input, remaining, c, screenshotPath) {
   );
   c.outline = await withTimeout(page.evaluate(readOutline, OUTLINE_RAW_MAX), EVALUATE_TIMEOUT_MS, []);
   if (input.screenshot) {
+    const scrolledTo = await scrollToProof(page, c, remaining);
     c.screenshot = await takeScreenshot(page, screenshotPath, remaining);
+    if (scrolledTo >= 0 && !c.screenshot.error) {
+      c.screenshot.scrolledTo = scrolledTo;
+    }
   }
   c.flushRefusedCookies?.();
   return buildResult(c);
+}
+
+// scrollToProof scrolls a passing check's proof into view before its
+// screenshot, which shows only the viewport: an assertion can pass on an
+// element below the fold, and the screenshot would then not show it. It
+// scrolls to the element of the assertion proofAssertion picks and returns
+// that assertion's index, or -1 when it leaves the page where it was (a
+// failing check, no element to show, one already in view, too little time
+// left, or a scroll that did not work). It runs after final_url, the DOM text
+// and the outline were read, so only the screenshot sees the scroll.
+async function scrollToProof(page, c, remaining) {
+  const targets = c.proofTargets ?? [];
+  if (targets.length === 0 || remaining() < SCREENSHOT_MIN_MS + SCROLL_MIN_MS) {
+    return -1;
+  }
+  const deadline = Date.now() + Math.min(SCROLL_TIMEOUT_MS, remaining() - SCREENSHOT_MIN_MS);
+  const left = () => deadline - Date.now();
+  const viewport = page.viewportSize();
+  const inView = [];
+  for (const [i, target] of targets.entries()) {
+    if (left() <= 0) {
+      return -1;
+    }
+    if (target) {
+      const box = await target.boundingBox({ timeout: Math.min(EVALUATE_TIMEOUT_MS, left()) }).catch(() => null);
+      inView[i] = box !== null && mostlyInView(boxToRect(box), viewport);
+    }
+  }
+  const pick = proofAssertion(c.steps, c.assertions, inView);
+  if (pick < 0 || !targets[pick] || left() <= 0) {
+    return -1;
+  }
+  try {
+    await targets[pick].scrollIntoViewIfNeeded({ timeout: left() });
+  } catch {
+    return -1;
+  }
+  await sleep(Math.max(0, Math.min(SCROLL_SETTLE_MS, left())));
+  return pick;
+}
+
+// boxToRect turns Playwright's boundingBox ({x, y, width, height}, relative
+// to the main frame's viewport) into the {top, bottom, left, right} rect
+// mostlyInView takes.
+function boxToRect(box) {
+  return { top: box.y, bottom: box.y + box.height, left: box.x, right: box.x + box.width };
 }
 
 // takeScreenshot writes a JPEG of the page's viewport, at its CSS size, to
@@ -595,8 +655,11 @@ async function loadAndCheck(page, input, remaining, c) {
     throw new Error(`the page could not be loaded: ${c.firstLoadError}`);
   }
   await runSteps(page, input.steps, remaining, c, loaded);
+  c.proofTargets = [];
   for (const a of input.assertions) {
-    c.assertions.push({ type: a.type, ...(await checkAssertion(page, a, remaining)) });
+    const { target, ...outcome } = await checkAssertion(page, a, remaining);
+    c.proofTargets.push(target ?? null);
+    c.assertions.push({ type: a.type, ...outcome });
   }
 }
 
@@ -1172,16 +1235,18 @@ async function checkAssertion(page, a, remaining) {
   try {
     switch (a.type) {
       case 'text_visible': {
-        const ok = await visibleWithin(page.getByText(a.text), remaining);
-        return { passed: ok, detail: ok ? 'visible' : 'not visible on the page' };
+        const target = visibleMatch(page.getByText(a.text));
+        const ok = await visibleWithin(target, remaining);
+        return { passed: ok, detail: ok ? 'visible' : 'not visible on the page', target: ok ? target : null };
       }
       case 'text_absent': {
         const n = await page.getByText(a.text).filter({ visible: true }).count();
         return { passed: n === 0, detail: n === 0 ? 'not visible on the page' : `visible in ${n} element(s)` };
       }
       case 'selector_visible': {
-        const ok = await visibleWithin(page.locator(a.selector), remaining);
-        return { passed: ok, detail: ok ? 'visible' : 'no visible element matches' };
+        const target = visibleMatch(page.locator(a.selector));
+        const ok = await visibleWithin(target, remaining);
+        return { passed: ok, detail: ok ? 'visible' : 'no visible element matches', target: ok ? target : null };
       }
       case 'url_path': {
         const path = new URL(page.url()).pathname;
@@ -1195,11 +1260,16 @@ async function checkAssertion(page, a, remaining) {
   }
 }
 
-// visibleWithin waits briefly for a visible match — content a client-side
-// app renders just after load still counts — and checks once when the time
-// budget is spent.
-async function visibleWithin(locator, remaining) {
-  const visible = locator.filter({ visible: true }).first();
+// visibleMatch is a locator's first visible match: the element a passing
+// visibility assertion is judged on, and the one scrollToProof shows.
+function visibleMatch(locator) {
+  return locator.filter({ visible: true }).first();
+}
+
+// visibleWithin waits briefly for visible (a visibleMatch) — content a
+// client-side app renders just after load still counts — and checks once
+// when the time budget is spent.
+async function visibleWithin(visible, remaining) {
   const t = Math.min(ASSERTION_WAIT_MS, remaining());
   if (t < 50) {
     return (await visible.count()) > 0;
