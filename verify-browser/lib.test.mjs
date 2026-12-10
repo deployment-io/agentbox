@@ -22,10 +22,12 @@ import {
   isAllowedUrl,
   isReadOnlyMethod,
   jpegSize,
+  mostlyInView,
   normalizeInput,
   oneLine,
   normalizeViewport,
   pickSignInFields,
+  proofAssertion,
   pushCapped,
   recordFailedRequest,
   redactSecret,
@@ -1094,6 +1096,16 @@ describe('screenshot', () => {
       assert.equal(r.verdict, 'pass');
     });
   }
+  it('adds scrolled_to_assertion only when the screenshot was scrolled', () => {
+    const scrolled = buildResult({ httpStatus: 200, screenshot: { width: 412, height: 839, scrolledTo: 2 } });
+    assert.deepEqual(scrolled.screenshot, { width: 412, height: 839, scrolled_to_assertion: 2 });
+    const first = buildResult({ httpStatus: 200, screenshot: { width: 412, height: 839, scrolledTo: 0 } });
+    assert.equal(first.screenshot.scrolled_to_assertion, 0);
+    for (const scrolledTo of [undefined, -1]) {
+      const r = buildResult({ httpStatus: 200, screenshot: { width: 412, height: 839, scrolledTo } });
+      assert.equal('scrolled_to_assertion' in r.screenshot, false);
+    }
+  });
   it('has the documented error texts', () => {
     assert.equal(SCREENSHOT_ERRORS.noTime, 'not enough time left');
     assert.equal(SCREENSHOT_ERRORS.captureFailed, 'the page could not be captured');
@@ -1106,6 +1118,47 @@ describe('screenshot', () => {
     assert.equal('screenshot' in e, false);
     assert.equal('screenshot_error' in e, false);
   });
+});
+
+describe('mostlyInView', () => {
+  const vp = { width: 400, height: 800 };
+  const rect = (top, bottom, left = 0, right = 100) => ({ top, bottom, left, right });
+  for (const [name, r, want] of [
+    ['inside', rect(100, 200), true],
+    ['below the fold', rect(900, 1000), false],
+    ['above, scrolled past', rect(-300, -200), false],
+    ['half cut by the bottom edge', rect(750, 850), true],
+    ['less than half shown at the bottom', rect(760, 860), false],
+    ['taller than the viewport, filling it', rect(-500, 1500), true],
+    ['taller than the viewport, a third shown', rect(530, 2000), false],
+    ['off to the right', rect(100, 200, 450, 550), false],
+    ['zero height', rect(100, 100), false],
+  ]) {
+    it(`${name}: ${want}`, () => assert.equal(mostlyInView(r, vp), want));
+  }
+  it('is false without a rect or a viewport', () => {
+    assert.equal(mostlyInView(null, vp), false);
+    assert.equal(mostlyInView(rect(100, 200), null), false);
+  });
+});
+
+describe('proofAssertion', () => {
+  const ok = [{ ok: true }];
+  const text = { type: 'text_visible', passed: true };
+  const sel = { type: 'selector_visible', passed: true };
+  const path = { type: 'url_path', passed: true };
+  const absent = { type: 'text_absent', passed: true };
+  for (const [name, steps, assertions, inView, want] of [
+    ['the first visibility assertion, none in view', ok, [path, text, sel], [], 1],
+    ['nothing when one is already in view', ok, [text, sel], [false, true], -1],
+    ['nothing when a step failed', [{ ok: true }, { ok: false }], [text], [], -1],
+    ['nothing when an assertion failed', ok, [text, { ...sel, passed: false }], [], -1],
+    ['nothing without a visibility assertion', ok, [path, absent], [], -1],
+    ['nothing without assertions', ok, [], [], -1],
+    ['a missing in-view entry counts as not in view', [], [sel], undefined, 0],
+  ]) {
+    it(name, () => assert.equal(proofAssertion(steps, assertions, inView), want));
+  }
 });
 
 describe('jpegSize', () => {

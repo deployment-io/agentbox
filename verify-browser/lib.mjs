@@ -337,6 +337,52 @@ export const SCREENSHOT_ERRORS = Object.freeze({
   captureFailed: 'the page could not be captured',
 });
 
+// PROOF_ASSERTION_TYPES are the assertions whose matched element the
+// screenshot can be scrolled to (proofAssertion).
+const PROOF_ASSERTION_TYPES = Object.freeze(['text_visible', 'selector_visible']);
+
+// mostlyInView reports whether at least half of an element's box — of its
+// height and of its width, each capped at the viewport's — lies inside the
+// viewport. rect is a getBoundingClientRect() {top, bottom, left, right};
+// viewport is {width, height}. A zero-size box is never in view.
+export function mostlyInView(rect, viewport) {
+  const shown = (start, end, size) => {
+    const length = end - start;
+    if (!(length > 0) || !(size > 0)) {
+      return false;
+    }
+    const inside = Math.min(end, size) - Math.max(start, 0);
+    return inside >= Math.min(length, size) / 2;
+  };
+  return !!rect && shown(rect.left, rect.right, viewport?.width) && shown(rect.top, rect.bottom, viewport?.height);
+}
+
+// proofAssertion picks the assertion whose element a passing check's
+// screenshot should be scrolled to, by its index, or -1 for "leave the page
+// where it is":
+//   - -1 when any step failed or any assertion did not pass: the screenshot
+//     of a failing check stays the page as it failed;
+//   - -1 when no text_visible or selector_visible assertion passed;
+//   - -1 when any of those assertions' elements is already mostly in view
+//     (inView[i] true): the page as left already shows the proof;
+//   - otherwise the first of them.
+// inView is by assertion index; a missing entry counts as not in view.
+export function proofAssertion(steps, assertions, inView) {
+  if ((steps ?? []).some((s) => !s.ok) || (assertions ?? []).some((a) => !a.passed)) {
+    return -1;
+  }
+  const candidates = [];
+  (assertions ?? []).forEach((a, i) => {
+    if (PROOF_ASSERTION_TYPES.includes(a.type)) {
+      candidates.push(i);
+    }
+  });
+  if (candidates.length === 0 || candidates.some((i) => inView?.[i] === true)) {
+    return -1;
+  }
+  return candidates[0];
+}
+
 // jpegSize returns a JPEG image's {width, height} in pixels, read from its
 // first start-of-frame marker, or null when bytes is not a JPEG it can read.
 export function jpegSize(bytes) {
@@ -859,8 +905,9 @@ function roundTiming(v) {
 // collected, applying every cap and the verdict. With c.signIn it adds
 // sign_in; when the sign-in failed, every step and assertion is reported as
 // not run. With c.screenshot (set only when the input asked for one) it adds
-// screenshot, {width, height}, or screenshot_error when c.screenshot has an
-// error.
+// screenshot, {width, height} (with scrolled_to_assertion when the page was
+// scrolled to an assertion's element first), or screenshot_error when
+// c.screenshot has an error.
 export function buildResult(c) {
   const result = {
     schema_version: SCHEMA_VERSION,
@@ -915,6 +962,9 @@ export function buildResult(c) {
       result.screenshot_error = c.screenshot.error;
     } else {
       result.screenshot = { width: c.screenshot.width, height: c.screenshot.height };
+      if (Number.isInteger(c.screenshot.scrolledTo) && c.screenshot.scrolledTo >= 0) {
+        result.screenshot.scrolled_to_assertion = c.screenshot.scrolledTo;
+      }
     }
   }
   result.verdict = computeVerdict(result);
