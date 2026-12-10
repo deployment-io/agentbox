@@ -341,7 +341,7 @@ func TestBuildAndTestSectionKeepsCachesOffTmp(t *testing.T) {
 	cfg := reviewConfig(t, nil)
 	cfg.ReviewCanRunCommands = true
 	prompt := buildPrompt(cfg, Plan{Passes: []string{PassSecurity}})
-	for _, want := range []string{"GOCACHE", "TMPDIR", "don't point a cache or GOPATH at /tmp", "--configLoader native"} {
+	for _, want := range []string{"TMPDIR", "each language's cache variables", "don't point a cache at /tmp", "a copy of that config under $TMPDIR"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("a reviewer that may run the build is not told %q:\n%s", want, prompt)
 		}

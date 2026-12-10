@@ -461,26 +461,27 @@ const MaxVerifyFieldRunes = 300
 // "rely on the result above" pointed at the sentence saying no result was
 // reported, which asks the reviewer to lean on nothing.
 //
-// The caches, though, are already outside the tree: agentbox points Go's
-// GOCACHE, GOMODCACHE and GOTMPDIR at the disk-backed /cache volume and the
-// runner sets TMPDIR to /work/.agentbox-tmp. Told only that a build cache
-// can't go in the repositories, Fable reviewers set up their own, on their
-// first Go command and with no failure before it: three of three Go review
-// rounds checked on 2026-12-10 ran `GOCACHE=/tmp/gocache GOPATH=/tmp/gopath`.
-// /tmp is a 512 MB tmpfs, so a large build fills it — the runner's review
-// round then failed with "package go/ast is not in std" and ENOSPC and ran no
-// tests. cacheSentence says the caches are set up and keeps them off /tmp.
-//
-// vitest writes a bundled copy of its config beside the config file, which
-// fails on the read-only repository with EROFS; the same rounds spent turns
-// finding the workaround that cacheSentence names.
+// The caches, though, are already outside the tree: each language's cache
+// variables point at the disk-backed /cache volume (Go's GOCACHE, GOMODCACHE
+// and GOTMPDIR, for one) and the runner sets TMPDIR to /work/.agentbox-tmp.
+// Told only that a build cache can't go in the repositories, Fable reviewers
+// set up their own, on their first Go command and with no failure before it:
+// three of three Go review rounds checked on 2026-12-10 ran
+// `GOCACHE=/tmp/gocache GOPATH=/tmp/gopath`. /tmp is a 512 MB tmpfs, so a
+// large build fills it — the runner's review round then failed with "package
+// go/ast is not in std" and ENOSPC and ran no tests. A tool can also fail by
+// writing beside its own config: vitest bundles its config next to the file,
+// which is EROFS on the read-only repository, and a reviewer spent turns
+// finding that a copy elsewhere works. cacheSentence covers both without
+// naming a language: it goes to every reviewer that may run commands, and the
+// reviewer can read the variables from its environment.
 //
 // It sits before [Passes] on purpose: the reviewer decides how it is going to
 // examine the change before it starts examining it.
 // cacheSentence is the [Build and tests] line, for a reviewer that may run
 // commands, that keeps build caches where agentbox put them. See
 // buildAndTestSection.
-const cacheSentence = "Build caches and temporary files already have writable locations with room (for Go: GOCACHE, GOMODCACHE and GOTMPDIR; TMPDIR for every tool): run commands with the environment as it is, and don't point a cache or GOPATH at /tmp, which is a small in-memory filesystem that a build fills. If vitest fails because it can't write beside its config in the read-only repository, copy the config as an .mjs file under $TMPDIR and run vitest with --configLoader native --config <that copy>.\n"
+const cacheSentence = "Build caches and temporary files already have writable locations outside the repositories, set in the environment (TMPDIR and each language's cache variables): run commands with the environment as it is, and don't point a cache at /tmp, a small in-memory filesystem that a build fills. If a tool fails only because it writes beside its own config in the read-only repository, run it with a copy of that config under $TMPDIR.\n"
 
 func buildAndTestSection(cfg *config.Config) string {
 	var b strings.Builder
