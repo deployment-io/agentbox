@@ -333,6 +333,26 @@ func TestBuildAndTestSectionNamesEnvironmentFailures(t *testing.T) {
 	}
 }
 
+// Told only that a build cache can't go in the repositories, reviewers made
+// their own on /tmp — a 512 MB tmpfs a large Go build fills — though agentbox
+// had already put the caches on disk. The sentence saying so goes only to a
+// reviewer that may run commands.
+func TestBuildAndTestSectionKeepsCachesOffTmp(t *testing.T) {
+	cfg := reviewConfig(t, nil)
+	cfg.ReviewCanRunCommands = true
+	prompt := buildPrompt(cfg, Plan{Passes: []string{PassSecurity}})
+	for _, want := range []string{"GOCACHE", "TMPDIR", "don't point a cache or GOPATH at /tmp", "--configLoader native"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("a reviewer that may run the build is not told %q:\n%s", want, prompt)
+		}
+	}
+
+	cfg.ReviewCanRunCommands = false
+	if prompt := buildPrompt(cfg, Plan{Passes: []string{PassSecurity}}); strings.Contains(prompt, cacheSentence) {
+		t.Errorf("a review that cannot run commands was told where the caches are:\n%s", prompt)
+	}
+}
+
 // "Rely on the result above" needs a result above. With none, the section said
 // in one breath that the implementer reported nothing and in the next to lean
 // on what it reported — so the reviewer was pointed at an absence.
