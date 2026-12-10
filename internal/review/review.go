@@ -461,14 +461,35 @@ const MaxVerifyFieldRunes = 300
 // "rely on the result above" pointed at the sentence saying no result was
 // reported, which asks the reviewer to lean on nothing.
 //
+// The caches, though, are already outside the tree: each language's cache
+// variables point at the disk-backed /cache volume (Go's GOCACHE, GOMODCACHE
+// and GOTMPDIR, for one) and the runner sets TMPDIR to /work/.agentbox-tmp.
+// Told only that a build cache can't go in the repositories, Fable reviewers
+// set up their own, on their first Go command and with no failure before it:
+// three of three Go review rounds checked on 2026-12-10 ran
+// `GOCACHE=/tmp/gocache GOPATH=/tmp/gopath`. /tmp is a 512 MB tmpfs, so a
+// large build fills it — the runner's review round then failed with "package
+// go/ast is not in std" and ENOSPC and ran no tests. A tool can also fail by
+// writing beside its own config: vitest bundles its config next to the file,
+// which is EROFS on the read-only repository, and a reviewer spent turns
+// finding that a copy elsewhere works. cacheSentence covers both without
+// naming a language: it goes to every reviewer that may run commands, and the
+// reviewer can read the variables from its environment.
+//
 // It sits before [Passes] on purpose: the reviewer decides how it is going to
 // examine the change before it starts examining it.
+// cacheSentence is the [Build and tests] line, for a reviewer that may run
+// commands, that keeps build caches where agentbox put them. See
+// buildAndTestSection.
+const cacheSentence = "Build caches and temporary files already have writable locations outside the repositories, set in the environment (TMPDIR and each language's cache variables): run commands with the environment as it is, and don't point a cache at /tmp, a small in-memory filesystem that a build fills. If a tool fails only because it writes beside its own config in the read-only repository, run it with a copy of that config under $TMPDIR.\n"
+
 func buildAndTestSection(cfg *config.Config) string {
 	var b strings.Builder
 	b.WriteString("\n[Build and tests]\n")
 	b.WriteString(implementerVerifyLines(cfg.ReviewVerifyResult))
 	if cfg.ReviewCanRunCommands {
 		b.WriteString("You may run the repository's build and test commands. They cannot change the repositories, so running them does not break the instruction at the top. Prefer the narrowest command that exercises the change, such as the tests of the packages the diff touches, over the whole suite: this review round has a time limit. Report a failure as a finding only when this diff causes it, and say which command you ran. A failure caused by the environment is not a finding: a download the restricted network blocks, or a tool that tries to write inside the read-only repositories (a build cache or a target directory).\n")
+		b.WriteString(cacheSentence)
 	} else if cfg.ReviewVerifyResult == nil {
 		b.WriteString("Build and test commands are not available in this review. Do not try to run them; judge the change by reading it.\n")
 	} else {
