@@ -168,6 +168,16 @@ type Config struct {
 	// resolver is unexported and only set by tests. Production callers
 	// get net.DefaultResolver via Start.
 	resolver ipResolver
+
+	// tunnelDrain is unexported and only set by tests. 0 picks
+	// DefaultTunnelDrain.
+	tunnelDrain time.Duration
+
+	// dialPort is unexported and only set by tests: when non-empty,
+	// tunnel dials this port instead of the CONNECT port (which the
+	// port gate pins to 443), so a test upstream on a random port is
+	// reachable. Never set in production.
+	dialPort string
 }
 
 const (
@@ -175,6 +185,15 @@ const (
 	DefaultConnectTimeout = 10 * time.Second
 	DefaultResolveTimeout = 5 * time.Second
 	DefaultDialTimeout    = 10 * time.Second
+
+	// DefaultTunnelDrain bounds how long a tunnel stays open after one
+	// direction has ended. When the client finishes (e.g. a `go`
+	// command exits), the upstream may keep its idle connection open
+	// for minutes; without this bound the target→client copy blocks
+	// and the tunnel's concurrency slot leaks until the upstream
+	// closes. The other direction gets this long to finish on its own
+	// (half-close: response still in flight), then both conns close.
+	DefaultTunnelDrain = 2 * time.Second
 )
 
 // Server is the running CONNECT proxy. Close it when the agent
@@ -188,6 +207,8 @@ type Server struct {
 	resolveTimeout  time.Duration
 	dialTimeout     time.Duration
 	resolver        ipResolver
+	tunnelDrain     time.Duration
+	dialPort        string
 	sem             chan struct{} // semaphore for in-flight tunnels
 
 	// deniedHosts is the dedup set of hostnames the proxy refused
@@ -231,6 +252,10 @@ func Start(allow *AllowList, cfg Config) (*Server, error) {
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
+	tunnelDrain := cfg.tunnelDrain
+	if tunnelDrain <= 0 {
+		tunnelDrain = DefaultTunnelDrain
+	}
 	s := &Server{
 		listener:        l,
 		allow:           allow,
@@ -240,6 +265,8 @@ func Start(allow *AllowList, cfg Config) (*Server, error) {
 		resolveTimeout:  resolveTimeout,
 		dialTimeout:     dialTimeout,
 		resolver:        resolver,
+		tunnelDrain:     tunnelDrain,
+		dialPort:        cfg.dialPort,
 		sem:             make(chan struct{}, maxConc),
 		deniedHosts:     make(map[string]struct{}),
 	}
@@ -254,7 +281,7 @@ func (s *Server) Addr() string {
 }
 
 // Close stops accepting new connections. In-flight tunnels close
-// when their underlying io.Copy returns (typically when one side EOFs).
+// when either side ends (plus at most the tunnel drain window).
 func (s *Server) Close() error {
 	return s.listener.Close()
 }
@@ -449,8 +476,12 @@ func (s *Server) tunnel(client net.Conn, host, port string) {
 		s.deny(client, http.StatusForbidden, fmt.Sprintf("agentbox proxy: %s resolves only to private/special IPs", host), fmt.Sprintf("private-ip:%s", host))
 		return
 	}
+	dialPort := port
+	if s.dialPort != "" {
+		dialPort = s.dialPort
+	}
 	dialer := &net.Dialer{Timeout: s.dialTimeout}
-	target, err := dialer.Dial("tcp", net.JoinHostPort(dialIP.String(), port))
+	target, err := dialer.Dial("tcp", net.JoinHostPort(dialIP.String(), dialPort))
 	if err != nil {
 		s.deny(client, http.StatusBadGateway, fmt.Sprintf("agentbox proxy: dial %s failed: %v", host, err), fmt.Sprintf("dial-failed:%s", host))
 		return
@@ -459,13 +490,53 @@ func (s *Server) tunnel(client net.Conn, host, port string) {
 	if _, err := client.Write([]byte("HTTP/1.1 200 OK\r\n\r\n")); err != nil {
 		return
 	}
-	// Pipe bytes both ways until one side closes. The connection is
-	// opaque TLS to us (we never see plaintext); we just shuttle.
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); _, _ = io.Copy(target, client) }()
-	go func() { defer wg.Done(); _, _ = io.Copy(client, target) }()
-	wg.Wait()
+	s.pipe(client, target)
+}
+
+// pipe shuttles bytes both ways between client and target and returns
+// once the tunnel is over. The connection is opaque TLS to us (we never
+// see plaintext); we just shuttle.
+//
+// The tunnel ends when EITHER direction ends, not when both do. Waiting
+// for both leaked the caller's concurrency slot: after the client went
+// away, the target→client copy stayed blocked on a read until the
+// upstream closed its idle connection — minutes, for proxy.golang.org —
+// so a burst of short-lived `go` commands filled every slot and later
+// CONNECTs got 503 "at capacity".
+//
+// When one direction ends, its EOF is passed on with a half-close
+// (CloseWrite) so the other peer sees end-of-stream, and the other
+// direction gets s.tunnelDrain to finish on its own (an in-flight
+// response after a client half-close still arrives). After that both
+// conns are closed, which unblocks the remaining copy.
+func (s *Server) pipe(client, target net.Conn) {
+	done := make(chan struct{}, 2)
+	cp := func(dst, src net.Conn) {
+		_, _ = io.Copy(dst, src)
+		closeWrite(dst)
+		done <- struct{}{}
+	}
+	go cp(target, client)
+	go cp(client, target)
+
+	<-done
+	timer := time.AfterFunc(s.tunnelDrain, func() {
+		_ = client.Close()
+		_ = target.Close()
+	})
+	defer timer.Stop()
+	<-done
+}
+
+// closeWrite half-closes c's write side when it supports that (TCP),
+// signalling EOF to its peer while still allowing reads. Conns that
+// can't half-close are closed outright.
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
 }
 
 // pickDialIP returns the first resolved IP that is not on the
