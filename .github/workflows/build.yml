@@ -59,9 +59,31 @@ jobs:
           node-version: '22'
 
       # lib.test.mjs exercises the pure logic only; no Playwright install needed.
+      # session.test.mjs needs a browser and skips itself here.
       - name: node --test
         working-directory: verify-browser
         run: node --test
+
+  node-browser:
+    name: verify-browser session test (real Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The headless shell the image installs, at package-lock.json's version.
+      - name: Install playwright-core and Chromium's headless shell
+        working-directory: verify-browser
+        run: |
+          npm ci --ignore-scripts
+          node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+
+      - name: node --test session.test.mjs
+        working-directory: verify-browser
+        run: node --test session.test.mjs
 
   docker-verify-browser:
     name: verify-browser Docker build smoke test
