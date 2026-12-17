@@ -117,8 +117,12 @@ const ReasonCloudFrontHeader = "is about a header CloudFront sets"
 const ReasonCouldntSignIn = "couldn't sign in as <role>"
 
 // ReasonCookieRefused is the not_checked reason of the browser sign-in rule
-// (browserSignInRule) for a criterion checked signed in whose sign-in the
-// browser lost because it refused a cookie across preview hosts.
+// (browserSignInRule) for a criterion checked signed in whose sign-in a full
+// page load lost (sign_in.signed_out_on_load), the site and its backend being
+// on separate *.cloudfront.net hosts, and whose page no clicks reach. Not keyed
+// on sign_in.refused_cookies: on *.deploymentpreview.com that list always
+// names the backend's host-only cookie as not sent to the site's host
+// (DomainMismatch), which is how it should be.
 const ReasonCookieRefused = "the browser refused the session cookie across preview hosts"
 
 // ReasonSiteNotConnected is the not_checked reason of a run given QA_PREVIEWS
@@ -465,7 +469,7 @@ func browserSignInRule(backends bool) string {
 	if backends {
 		pages, preview = "a preview's", "preview"
 	}
-	return fmt.Sprintf(`A criterion about %[4]s pages that needs a signed-in user is checked as one of the roles listed under that %[5]s to sign in as in the browser: the one the criterion names, else the one whose description fits. Call %[1]s with as = that role, and backend = the backend shown beside it when the %[5]s lists that role for more than one backend; deployment.io signs in on the app's own sign-in page with the role's email and password before the check, and you never see them. Pass the %[5]s's front page (its URL with path /) as url and reach the page the criterion is about by clicking, not with goto: the check starts on the page the app shows after signing in, and a full page load (a goto, or any other url) can sign the browser out on a preview. The result's sign_in says how the sign-in went. If sign_in.signed_in is false, or sign_in.signed_out_on_load is true, try once more; if it still doesn't work, the criterion is not checked — with reason '%[2]s' when sign_in.refused_cookies is not empty, else '%[3]s' — never failed. sign_in.failed_requests and sign_in.refused_cookies are never findings or observations: they come from signing in and from how previews are hosted, not from the change. A criterion that needs a signed-in page of a %[5]s with no roles to sign in as in the browser is not checked, with reason 'needs a login'. "<redacted>" in a result stands for a secret: never try to recover it or put it in a step.`, ToolRendered, ReasonCookieRefused, ReasonCouldntSignIn, pages, preview)
+	return fmt.Sprintf(`A criterion about %[4]s pages that needs a signed-in user is checked as one of the roles listed under that %[5]s to sign in as in the browser: the one the criterion names, else the one whose description fits. Call %[1]s with as = that role, and backend = the backend shown beside it when the %[5]s lists that role for more than one backend; deployment.io signs in on the app's own sign-in page with the role's email and password before the check, and you never see them. Pass as url the URL of the page the criterion is about, or the %[5]s's front page (its URL with path /) to start on the page the app shows after signing in and reach the page by clicking. Any url other than the front page, and any goto step, is a full page load: the sign-in survives it when the %[5]s and its backend are on hosts under one parent domain (*.deploymentpreview.com), and it signs the browser out when they are on separate *.cloudfront.net hosts. The result's sign_in says how the sign-in went. If sign_in.signed_out_on_load is true, the full page load signed the browser out: check again from the front page and reach the page by clicking; if no clicks reach it, the criterion is not checked, with reason '%[2]s'. If sign_in.signed_in is false, try once more; if it still doesn't work, the criterion is not checked, with reason '%[3]s'. Neither is ever failed. sign_in.failed_requests and sign_in.refused_cookies are never findings or observations: they come from signing in and from how previews are hosted, not from the change. A criterion that needs a signed-in page of a %[5]s with no roles to sign in as in the browser is not checked, with reason 'needs a login'. "<redacted>" in a result stands for a secret: never try to recover it or put it in a step.`, ToolRendered, ReasonCookieRefused, ReasonCouldntSignIn, pages, preview)
 }
 
 // writeRoles lists a backend preview's roles under its entry, in a run with

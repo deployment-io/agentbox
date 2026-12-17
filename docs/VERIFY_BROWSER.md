@@ -206,10 +206,14 @@ first-party requests (same rule and shape as `failed_requests`) are in
 `sign_in.failed_requests` instead, so a refused sign-in (a 401 or 429 from
 the sign-in call) shows.
 
-**Refused cookies.** A frontend preview and a backend preview are on
-different `*.cloudfront.net` hosts, which the browser treats as different
-sites, so it may refuse a session cookie the backend sets or refuse to send
-it. From the sign-in's start to the end of the check, every cookie the
+**Refused cookies.** A frontend preview and a backend preview on separate
+`*.cloudfront.net` hosts are different sites to the browser, so it may refuse
+a session cookie the backend sets or refuse to send it
+(`SchemefulSameSiteStrict`, …). Previews on hosts under one parent domain
+(`*.<org>.deploymentpreview.com`) are one site: the backend's host-only
+session cookie is stored and sent to the backend, and the list names it once
+as not sent to the frontend's host (`DomainMismatch`), which is expected and
+harmless. From the sign-in's start to the end of the check, every cookie the
 browser refused to store or to send for a request to a host in
 `allowed_hosts` (DevTools `Network` events of the page; only a check with
 `sign_in` enables them) is in `sign_in.refused_cookies` as `{"host", "name",
@@ -222,7 +226,10 @@ form inside an iframe, behind a "Sign in" button that must be clicked first,
 with a CAPTCHA or with a one-time code. OAuth-only sign-in ("Continue with
 Google") is never automated. An app whose session lives only in memory
 signs out on any full page load (a `goto` step, or a `url` other than the
-front page), which `signed_out_on_load` reports for the first load.
+front page), which `signed_out_on_load` reports for the first load. So does
+an app that keeps its session in a `SameSite=Strict` cookie of a backend on
+another site (previews on separate `*.cloudfront.net` hosts); on hosts under
+one parent domain it stays signed in.
 
 #### The password
 
