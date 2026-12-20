@@ -408,9 +408,11 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-// defaultReviewPasses is the pass set this release ships: the two parameters
-// the platform default policy gates on. The other six review parameters have
-// no pass and are reported NotChecked rather than silently omitted.
+// defaultReviewPasses is the pass set used when REVIEW_PASSES is empty, or
+// names no pass this image can run: security and correctness, so a runner
+// that names no passes gets the review it always got. Every other parameter
+// has a pass too; one the runner did not request is reported NotChecked with
+// the reason "not requested for this review", never silently omitted.
 var defaultReviewPasses = []string{"security", "correctness"}
 
 // knownReviewPasses is every pass name this release can actually run. A pass
@@ -419,7 +421,7 @@ var defaultReviewPasses = []string{"security", "correctness"}
 // to report what it covered.
 //
 // Deliberately duplicated rather than imported from internal/review — review
-// imports config, so the dependency cannot go the other way. Four names is a
+// imports config, so the dependency cannot go the other way. Eight names is a
 // small enough mirror to keep by hand; adding a pass means adding it here and
 // to internal/review's parameterForPass. internal/review's
 // TestConfigAndReviewAgreeOnThePassList pins the two lists to each other.
@@ -428,6 +430,11 @@ var knownReviewPasses = map[string]bool{
 	"correctness": true,
 	"spec":        true,
 	"deploy":      true,
+
+	"testing":         true,
+	"performance":     true,
+	"maintainability": true,
+	"reliability":     true,
 }
 
 // KnownReviewPasses returns every pass name this release can run, for the

@@ -343,7 +343,7 @@ func TestLoadReviewModeDropsUnknownPasses(t *testing.T) {
 		"ANTHROPIC_API_KEY":   "sk-ant-test",
 		"AGENT_MODE":          ModeReview,
 		"REVIEW_BASE_COMMITS": `{"0-acme/api":"abc123"}`,
-		"REVIEW_PASSES":       "security,performance,correctness",
+		"REVIEW_PASSES":       "security,accessibility,correctness",
 	})
 
 	cfg, err := Load()
@@ -368,7 +368,7 @@ func TestLoadReviewModeFallsBackWhenEveryPassIsUnknown(t *testing.T) {
 		"ANTHROPIC_API_KEY":   "sk-ant-test",
 		"AGENT_MODE":          ModeReview,
 		"REVIEW_BASE_COMMITS": `{"0-acme/api":"abc123"}`,
-		"REVIEW_PASSES":       "performance,maintainability",
+		"REVIEW_PASSES":       "accessibility,localisation",
 	})
 
 	cfg, err := Load()

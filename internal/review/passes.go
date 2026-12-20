@@ -18,15 +18,21 @@ const (
 	PassCorrectness = "correctness"
 	PassSpec        = "spec"
 	PassDeploy      = "deploy"
+
+	PassTesting         = "testing"
+	PassPerformance     = "performance"
+	PassMaintainability = "maintainability"
+	PassReliability     = "reliability"
 )
 
 // Every review parameter, in the numbering kit's review_enums uses. agentbox
 // deliberately does not import kit — it is a standalone module — so these
 // names are a hand-mirror, in the same spirit as the caps in extract.go.
 //
-// ALL EIGHT appear in every coverage list. The four with no pass report
-// NotChecked, which is the whole point of having a coverage list at all: "no
-// findings" and "nothing looked" must not be the same answer.
+// ALL EIGHT appear in every coverage list. A parameter whose pass did not run
+// and was not skipped reports NotChecked, which is the whole point of having a
+// coverage list at all: "no findings" and "nothing looked" must not be the
+// same answer.
 var allParameters = []string{
 	"security",
 	"correctness",
@@ -44,6 +50,11 @@ var parameterForPass = map[string]string{
 	PassCorrectness: "correctness",
 	PassSpec:        "spec conformance",
 	PassDeploy:      "deploy readiness",
+
+	PassTesting:         "testing",
+	PassPerformance:     "performance",
+	PassMaintainability: "maintainability",
+	PassReliability:     "reliability",
 }
 
 // Coverage state names, as they cross the wire to the runner and on to kit's
@@ -62,7 +73,10 @@ const (
 	ReasonDocsOnly     = "documentation-only change"
 	ReasonLockfileOnly = "lockfile-only change"
 	ReasonNoSpec       = "no spec for this change"
+	ReasonTestsOnly    = "test-only change"
+	ReasonStylesOnly   = "style-only change"
 	ReasonNoPass       = "no pass for this parameter in this release"
+	ReasonNotRequested = "not requested for this review"
 
 	ReasonNoDeployContext = "no deployed service found for the changed repositories"
 )
@@ -92,6 +106,18 @@ const (
 // to judge against: a row in <workDir>/context/services.json for one of the
 // changed repositories. Without one there is no deployed service to check the
 // change against, and the pass stands down with ReasonNoDeployContext.
+//
+// The testing, performance, maintainability and reliability passes follow the
+// documentation and lockfile rules too. On top of them:
+//
+//	tests only         — performance and reliability skip. Test code does not
+//	                     run on a request path or meet an outside failure.
+//	styles and images  — testing, performance and reliability skip. A
+//	                     stylesheet has no behaviour to test, no cost that
+//	                     grows with data and no outside call to fail.
+//
+// Maintainability has no rule of its own: a test or a stylesheet can break a
+// written rule or duplicate an existing one as easily as code can.
 //
 // Anything else runs every requested pass. The gate is deliberately narrow:
 // it fires only on changes where the skip is obvious, because a pass that
@@ -126,6 +152,10 @@ func skipReason(pass string, diff Diff, noSpec bool, workDir string) string {
 		return ReasonLockfileOnly
 	case pass == PassDeploy && !hasDeployContext(workDir, diff):
 		return ReasonNoDeployContext
+	case (pass == PassPerformance || pass == PassReliability) && allPathsAre(diff.Paths, isTestPath):
+		return ReasonTestsOnly
+	case (pass == PassTesting || pass == PassPerformance || pass == PassReliability) && allPathsAre(diff.Paths, isStyleOrImagePath):
+		return ReasonStylesOnly
 	}
 	return ""
 }
@@ -182,8 +212,9 @@ func hasDeployContext(workDir string, diff Diff) bool {
 // examined.
 //
 // A parameter is Checked when a pass ran for it, Skipped when the cost gate
-// stood one down (carrying the gate's reason), and NotChecked when this
-// release ships no pass for it at all.
+// stood one down (carrying the gate's reason), and NotChecked otherwise: with
+// ReasonNotRequested when this release has a pass for it that the runner did
+// not ask for, and ReasonNoPass when it ships no pass for it at all.
 func BuildCoverage(passes []string, skipped map[string]string) []Coverage {
 	ran := map[string]bool{}
 	for _, p := range passes {
@@ -198,6 +229,11 @@ func BuildCoverage(passes []string, skipped map[string]string) []Coverage {
 		}
 	}
 
+	hasPass := map[string]bool{}
+	for _, parameter := range parameterForPass {
+		hasPass[parameter] = true
+	}
+
 	coverage := make([]Coverage, 0, len(allParameters))
 	for _, parameter := range allParameters {
 		switch {
@@ -205,6 +241,8 @@ func BuildCoverage(passes []string, skipped map[string]string) []Coverage {
 			coverage = append(coverage, Coverage{Parameter: parameter, State: stateChecked})
 		case skippedByParameter[parameter] != "":
 			coverage = append(coverage, Coverage{Parameter: parameter, State: stateSkipped, Reason: skippedByParameter[parameter]})
+		case hasPass[parameter]:
+			coverage = append(coverage, Coverage{Parameter: parameter, State: stateNotChecked, Reason: ReasonNotRequested})
 		default:
 			coverage = append(coverage, Coverage{Parameter: parameter, State: stateNotChecked, Reason: ReasonNoPass})
 		}
@@ -268,4 +306,53 @@ var lockfileNames = map[string]bool{
 
 func isLockfilePath(p string) bool {
 	return lockfileNames[path.Base(strings.ReplaceAll(p, "\\", "/"))]
+}
+
+// testFileExtensions are the JavaScript and TypeScript extensions a
+// *.test.<ext> or *.spec.<ext> file can carry.
+var testFileExtensions = map[string]bool{
+	"ts": true, "tsx": true, "js": true, "jsx": true, "mjs": true, "cjs": true,
+}
+
+// testDirectories make every file under them test material, whatever its name.
+var testDirectories = map[string]bool{
+	"testdata": true, "__tests__": true, "__snapshots__": true,
+}
+
+// isTestPath reports whether a path is a test file — the test-only gate's
+// unit. It decides by the conventions the toolchains themselves use: Go's
+// _test.go, Jest's and Vitest's .test/.spec, pytest's test_*.py and *_test.py,
+// and the fixture and snapshot directories next to them.
+func isTestPath(p string) bool {
+	p = strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./")
+	segments := strings.Split(p, "/")
+	for _, dir := range segments[:len(segments)-1] {
+		if testDirectories[dir] {
+			return true
+		}
+	}
+	base := segments[len(segments)-1]
+	if strings.HasSuffix(base, "_test.go") {
+		return true
+	}
+	if strings.HasSuffix(base, ".py") {
+		stem := strings.TrimSuffix(base, ".py")
+		return strings.HasPrefix(stem, "test_") || strings.HasSuffix(stem, "_test")
+	}
+	parts := strings.Split(base, ".")
+	if n := len(parts); n >= 3 && testFileExtensions[parts[n-1]] {
+		return parts[n-2] == "test" || parts[n-2] == "spec"
+	}
+	return false
+}
+
+var styleExtensions = map[string]bool{
+	".css": true, ".scss": true, ".sass": true, ".less": true,
+}
+
+// isStyleOrImagePath reports whether a path is a stylesheet or an image — the
+// style-only gate's unit.
+func isStyleOrImagePath(p string) bool {
+	ext := strings.ToLower(path.Ext(strings.ReplaceAll(p, "\\", "/")))
+	return styleExtensions[ext] || imageExtensions[ext]
 }

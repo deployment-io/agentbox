@@ -368,8 +368,10 @@ func truncateQAReason(s string) string {
 func skippedReviewOutcome(cfg *config.Config, agentVersion string, plan review.Plan) result.Outcome {
 	now := time.Now().Unix()
 	reasons := map[string]bool{}
+	// A parameter with no pass, or one nobody asked for, says nothing about
+	// why the requested passes stood down.
 	for _, c := range plan.Coverage {
-		if c.Reason != "" && c.Reason != review.ReasonNoPass {
+		if c.Reason != "" && c.Reason != review.ReasonNoPass && c.Reason != review.ReasonNotRequested {
 			reasons[c.Reason] = true
 		}
 	}
