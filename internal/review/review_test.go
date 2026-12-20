@@ -395,6 +395,8 @@ func TestBuildAndTestSectionIgnoresTheMountsAlone(t *testing.T) {
 	}
 }
 
+const recheckCaution = "A recheck failure is evidence, not a verdict: the snapshot leaves out files git ignores, and a flaky test can fail once. Confirm it by reading the code or a narrow run before reporting it."
+
 // The implementer's result is reported one line per repository — and its
 // absence is reported too, rather than left as a gap the reviewer reads as
 // "nothing failed".
@@ -424,7 +426,33 @@ func TestBuildAndTestSectionReportsTheImplementersResult(t *testing.T) {
 				"- 0-acme/api: go test ./... — failed\n",
 				"- 1-acme/web: npm test — passed\n",
 			},
-			unwanted: []string{"The implementer reported no build or test result."},
+			unwanted: []string{"The implementer reported no build or test result.", "rechecked by agentbox:", recheckCaution},
+		},
+		{
+			name: "steps agentbox rechecked",
+			verify: &config.ReviewVerifyResult{
+				Ran: true, Passed: true,
+				Steps: []config.ReviewVerifyStep{
+					{Repo: "0-acme/api", Command: "go test ./...", Passed: true, RecheckRan: true, RecheckPassed: true},
+					{Repo: "1-acme/web", Command: "npm test", Passed: true, RecheckRan: true},
+					{Repo: "2-acme/cli", Command: "make", Passed: true, RecheckPassed: true},
+				},
+			},
+			want: []string{
+				"- 0-acme/api: go test ./... — passed — rechecked by agentbox: passed\n",
+				"- 1-acme/web: npm test — passed — rechecked by agentbox: FAILED\n",
+				"- 2-acme/cli: make — passed\n",
+				recheckCaution + "\n",
+			},
+		},
+		{
+			name: "every recheck passed",
+			verify: &config.ReviewVerifyResult{
+				Ran: true, Passed: true,
+				Steps: []config.ReviewVerifyStep{{Repo: "0-acme/api", Command: "go test ./...", Passed: true, RecheckRan: true, RecheckPassed: true}},
+			},
+			want:     []string{"- 0-acme/api: go test ./... — passed — rechecked by agentbox: passed\n"},
+			unwanted: []string{recheckCaution},
 		},
 		{
 			name:     "a rollup with no per-repository breakdown",
@@ -487,7 +515,7 @@ func TestBuildAndTestSectionLabelsTheResultAsAClaim(t *testing.T) {
 	cfg.ReviewVerifyResult = &config.ReviewVerifyResult{Ran: true, Passed: true, Command: "go test ./..."}
 	prompt := buildPrompt(cfg, Plan{Passes: []string{PassSecurity}})
 
-	if !strings.Contains(prompt, "not a checked fact") {
+	if !strings.Contains(prompt, "The implementer reported this result for its own work. A line marked \"rechecked by agentbox\" is agentbox's own run of that command on the final code after the implementer finished; any other line is the implementer's claim.\n") {
 		t.Errorf("the prompt presents the implementer's result as established:\n%s", prompt)
 	}
 }

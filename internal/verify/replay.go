@@ -8,6 +8,9 @@
 // the repo — there the whole Step is thrown away over something the agent
 // neither caused nor was asked to fix.
 //
+// It also reruns each PASSING step on a snapshot of the final code (see
+// Recheck), so a reported pass is not only the agent's own claim.
+//
 // Agent-agnostic on purpose: it takes a *result.VerifyResult and a map of
 // recorded start commits, and knows nothing about which CLI produced them.
 package verify
@@ -42,6 +45,10 @@ const DefaultStepTimeout = 10 * time.Minute
 // Steps that no longer fit report baseline_ran:false, which keeps the gate
 // closed rather than guessing.
 const DefaultTotalBudget = 30 * time.Minute
+
+// errBudgetExhausted is run's answer for a step that could not start before
+// its pass's budget ended.
+var errBudgetExhausted = errors.New("budget exhausted")
 
 // cleanupTimeout bounds worktree teardown. Deliberately run on a FRESH
 // context: teardown must happen even when the run context was cancelled
@@ -95,6 +102,10 @@ type Options struct {
 	// StepTimeout / TotalBudget override the defaults; zero means default.
 	StepTimeout time.Duration
 	TotalBudget time.Duration
+
+	// RunDeadline is when the runner stops waiting for this container
+	// (RUN_DEADLINE). Recheck runs nothing without one in the future.
+	RunDeadline time.Time
 }
 
 func (o Options) withDefaults() Options {
@@ -213,13 +224,25 @@ func soleRepoStep(vr *result.VerifyResult, opts Options) (result.VerifyStep, boo
 }
 
 // clearBaselineClaims drops every field this package owns, so nothing the
-// agent asserted about a baseline survives into result.json unverified.
+// agent asserted about a baseline or a recheck survives into result.json
+// unverified.
 func clearBaselineClaims(vr *result.VerifyResult) {
 	vr.PreExisting = false
 	for i := range vr.Steps {
 		vr.Steps[i].BaselineRan = false
 		vr.Steps[i].BaselinePassed = false
 		vr.Steps[i].BaselineStderrTail = ""
+	}
+	clearRecheckClaims(vr)
+}
+
+// clearRecheckClaims drops the recheck fields alone, leaving a baseline
+// Annotate has already established in place.
+func clearRecheckClaims(vr *result.VerifyResult) {
+	for i := range vr.Steps {
+		vr.Steps[i].RecheckRan = false
+		vr.Steps[i].RecheckPassed = false
+		vr.Steps[i].RecheckTail = ""
 	}
 }
 
@@ -297,7 +320,8 @@ func resolveRepoDir(workDir, repo string) (string, error) {
 	return dir, nil
 }
 
-// run executes the step's command inside a pristine worktree of sha.
+// run executes the step's command inside a pristine worktree of sha — the
+// start commit for a baseline replay, the snapshot commit for a recheck.
 //
 // Returns ran=false for everything that is not a clean verdict: an empty
 // command, an exhausted budget, a worktree that could not be created, a
@@ -311,21 +335,29 @@ func (o Options) run(ctx context.Context, repoDir, sha, command string, deadline
 	if err := ctx.Err(); err != nil {
 		return false, false, "", err
 	}
+	if !time.Now().Before(deadline) {
+		return false, false, "", errBudgetExhausted
+	}
+
+	// The checkout counts against the budget too: on a large tree it is not
+	// free, and the budget's end is what keeps time free before RUN_DEADLINE.
+	wtCtx, wtCancel := context.WithDeadline(ctx, deadline)
+	wt, cleanup, err := o.addWorktree(wtCtx, repoDir, sha)
+	wtCancel()
+	if err != nil {
+		return false, false, "", budgetErr(ctx, wtCtx, err)
+	}
+	defer cleanup()
+	linkDeps(repoDir, wt)
+
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return false, false, "", fmt.Errorf("replay budget of %s exhausted", o.TotalBudget)
+		return false, false, "", errBudgetExhausted
 	}
 	timeout := o.StepTimeout
 	if remaining < timeout {
 		timeout = remaining
 	}
-
-	wt, cleanup, err := o.addWorktree(ctx, repoDir, sha)
-	if err != nil {
-		return false, false, "", err
-	}
-	defer cleanup()
-	linkDeps(repoDir, wt)
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -370,6 +402,16 @@ func (o Options) run(ctx context.Context, repoDir, sha, command string, deadline
 	return false, false, "", runErr
 }
 
+// budgetErr reports err as errBudgetExhausted when it came from bounded
+// hitting the budget's end rather than from parent being cancelled or from
+// the operation failing on its own.
+func budgetErr(parent, bounded context.Context, err error) error {
+	if parent.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+		return errBudgetExhausted
+	}
+	return err
+}
+
 // addWorktree materialises sha as a detached worktree under the work dir's
 // scratch directory, returning its path and a teardown func.
 //
@@ -392,6 +434,11 @@ func (o Options) addWorktree(ctx context.Context, repoDir, sha string) (string, 
 	wt := filepath.Join(dir, "repo")
 	if out, err := runGit(ctx, repoDir, "worktree", "add", "--detach", wt, sha); err != nil {
 		_ = os.RemoveAll(dir)
+		// An add cut short by ctx can leave its admin entry behind; with the
+		// directory gone, prune drops it.
+		pruneCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		_, _ = runGit(pruneCtx, repoDir, "worktree", "prune")
+		cancel()
 		return "", nil, fmt.Errorf("git worktree add %s: %w: %s", sha, err, out)
 	}
 	cleanup := func() {

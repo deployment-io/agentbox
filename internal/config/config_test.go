@@ -54,6 +54,7 @@ func setEnv(t *testing.T, want map[string]string) {
 		"QA_API_REQUEST_TOOL",
 		"QA_API_SIGN_IN_TOOL",
 		"QA_EVIDENCE",
+		"RUN_DEADLINE",
 		MCPSocketEnv,
 	}
 	for _, v := range vars {
@@ -734,5 +735,36 @@ func TestOpencodeProviderEnvKey_CoversTheExpectedSet(t *testing.T) {
 	// have not tabulated.
 	if got := opencodeProviderEnvKey("some-future-provider"); got != "" {
 		t.Errorf("unknown provider returned %q; the lenient path must be preserved", got)
+	}
+}
+
+// RUN_DEADLINE is Unix seconds; anything else leaves the zero time, which the
+// verify recheck reads as "no deadline" and runs nothing.
+func TestLoadReadsRunDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		want      time.Time
+	}{
+		{"absent", "", time.Time{}},
+		{"garbage", "soon", time.Time{}},
+		{"fractional", "1766200000.5", time.Time{}},
+		{"zero", "0", time.Time{}},
+		{"unix seconds", " 1766200000 ", time.Unix(1766200000, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"STEP_PROMPT":       "do the thing",
+				"WORK_DIR":          t.TempDir(),
+				"ANTHROPIC_API_KEY": "sk-ant-test",
+				"RUN_DEADLINE":      tc.raw,
+			})
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %s", err)
+			}
+			if !cfg.RunDeadline.Equal(tc.want) {
+				t.Errorf("RunDeadline = %v, want %v", cfg.RunDeadline, tc.want)
+			}
+		})
 	}
 }

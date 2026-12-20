@@ -521,7 +521,7 @@ func implementerVerifyLines(v *config.ReviewVerifyResult) string {
 		return "The implementer reported no build or test result.\n"
 	}
 	var b strings.Builder
-	b.WriteString("The implementer reported this result for its own work. It is the implementer's own claim about its own change, not a checked fact.\n")
+	b.WriteString("The implementer reported this result for its own work. A line marked \"rechecked by agentbox\" is agentbox's own run of that command on the final code after the implementer finished; any other line is the implementer's claim.\n")
 	if !v.Ran {
 		reason := verifyField(v.SkippedReason)
 		if reason == "" {
@@ -542,12 +542,30 @@ func implementerVerifyLines(v *config.ReviewVerifyResult) string {
 		if repo == "" {
 			repo = "(repository not recorded)"
 		}
-		b.WriteString("- " + repo + ": " + verifyCommandOf(s.Command) + " — " + passedWord(s.Passed) + "\n")
+		b.WriteString("- " + repo + ": " + verifyCommandOf(s.Command) + " — " + passedWord(s.Passed) + recheckSuffix(s) + "\n")
+	}
+	for _, s := range v.Steps {
+		if s.RecheckRan && !s.RecheckPassed {
+			b.WriteString("A recheck failure is evidence, not a verdict: the snapshot leaves out files git ignores, and a flaky test can fail once. Confirm it by reading the code or a narrow run before reporting it.\n")
+			break
+		}
 	}
 	if v.PreExisting {
 		b.WriteString("The implementer reported that every failure above was already present before this change.\n")
 	}
 	return b.String()
+}
+
+// recheckSuffix marks a step line agentbox reran itself on the final code.
+func recheckSuffix(s config.ReviewVerifyStep) string {
+	switch {
+	case !s.RecheckRan:
+		return ""
+	case s.RecheckPassed:
+		return " — rechecked by agentbox: passed"
+	default:
+		return " — rechecked by agentbox: FAILED"
+	}
 }
 
 func passedWord(passed bool) string {

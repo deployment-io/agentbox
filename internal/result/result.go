@@ -200,6 +200,15 @@ type VerifyStep struct {
 	BaselineRan        bool   `json:"baseline_ran,omitempty"`
 	BaselinePassed     bool   `json:"baseline_passed,omitempty"`
 	BaselineStderrTail string `json:"baseline_stderr_tail,omitempty"`
+
+	// The recheck fields are populated by agentbox's rerun of a PASSING
+	// step's command on a snapshot of the final code, after the agent
+	// finished — never by the agent. RecheckRan false means no recheck ran
+	// to an exit status (no RUN_DEADLINE, budget exhausted, an error).
+	// RecheckTail is the output's end when the recheck failed.
+	RecheckRan    bool   `json:"recheck_ran,omitempty"`
+	RecheckPassed bool   `json:"recheck_passed,omitempty"`
+	RecheckTail   string `json:"recheck_tail,omitempty"`
 }
 
 // Path returns the destination for result.json — $RESULT_PATH or the

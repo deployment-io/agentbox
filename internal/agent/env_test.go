@@ -11,6 +11,7 @@ import (
 func TestBuildEnv_StripsAgentboxInputVars(t *testing.T) {
 	t.Setenv("STEP_PROMPT", `Add a /health route returning {"status":"ok"}`)
 	t.Setenv("PREVIOUS_STEPS_SUMMARY", "summary of earlier steps")
+	t.Setenv("RUN_DEADLINE", "1766200000")
 	t.Setenv("CODEX_API_KEY", "sk-test-123")
 	t.Setenv("GOMODCACHE", "/cache/mod")
 
@@ -22,6 +23,9 @@ func TestBuildEnv_StripsAgentboxInputVars(t *testing.T) {
 		}
 		if strings.HasPrefix(kv, "PREVIOUS_STEPS_SUMMARY=") {
 			t.Error("PREVIOUS_STEPS_SUMMARY must be stripped from the agent subprocess env")
+		}
+		if strings.HasPrefix(kv, "RUN_DEADLINE=") {
+			t.Error("RUN_DEADLINE must be stripped from the agent subprocess env")
 		}
 	}
 
