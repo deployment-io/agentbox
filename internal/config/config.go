@@ -408,9 +408,11 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-// defaultReviewPasses is the pass set this release ships: the two parameters
-// the platform default policy gates on. The other six review parameters have
-// no pass and are reported NotChecked rather than silently omitted.
+// defaultReviewPasses is the pass set used when REVIEW_PASSES is empty, or
+// names no pass this image can run: security and correctness, so a runner
+// that names no passes gets the review it always got. Every other parameter
+// has a pass too; one the runner did not request is reported NotChecked with
+// the reason "not requested for this review", never silently omitted.
 var defaultReviewPasses = []string{"security", "correctness"}
 
 // knownReviewPasses is every pass name this release can actually run. A pass
