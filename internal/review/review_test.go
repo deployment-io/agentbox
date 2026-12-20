@@ -52,6 +52,10 @@ func severityPlaces() []struct {
 		{"the correctness brief", passBriefs[PassCorrectness]},
 		{"the spec brief", passBriefs[PassSpec]},
 		{"the deploy brief", passBriefs[PassDeploy]},
+		{"the testing brief", passBriefs[PassTesting]},
+		{"the performance brief", passBriefs[PassPerformance]},
+		{"the maintainability brief", passBriefs[PassMaintainability]},
+		{"the reliability brief", passBriefs[PassReliability]},
 		{"the trailer rules", reviewTrailerInstruction([]string{PassSecurity, PassCorrectness}, nil)},
 	}
 }
@@ -500,6 +504,51 @@ func TestUnrequestedBehaviourBelongsToTheSpecPassAlone(t *testing.T) {
 	}
 }
 
+// The four focused passes each own one quality and must not take over the
+// spec pass's unrequested-behaviour finding, or drift from the shared rules.
+func TestFocusedPassBriefsShareTheirRules(t *testing.T) {
+	for _, pass := range []string{PassTesting, PassPerformance, PassMaintainability, PassReliability} {
+		brief := passBriefs[pass]
+		if !strings.HasPrefix(brief, "Look ONLY at ") {
+			t.Errorf("the %s brief does not start with \"Look ONLY at\"", pass)
+		}
+		if !strings.HasSuffix(brief, severityRule+"\n"+severityRubric) {
+			t.Errorf("the %s brief does not end with severityRule and severityRubric", pass)
+		}
+		if strings.Contains(brief, unrequestedClause) {
+			t.Errorf("the %s brief carries the unrequested-behaviour clause", pass)
+		}
+		for _, rule := range []string{
+			"Report only problems this diff introduces or makes reachable, each with a location in the diff a reader can open.",
+			"report it at info or not at all",
+			"at most 5 info findings",
+			"Do not repeat a finding another pass already reports.",
+		} {
+			if !strings.Contains(brief, rule) {
+				t.Errorf("the %s brief does not carry %q", pass, rule)
+			}
+		}
+	}
+}
+
+// Each new pass reports under its own parameter, offered only when requested.
+func TestTrailerListsTheFocusedParametersOnlyWhenRequested(t *testing.T) {
+	cfg := reviewConfig(t, nil)
+	cfg.ReviewPasses = []string{PassSecurity, PassTesting, PassPerformance, PassMaintainability, PassReliability}
+	line := parametersLine(t, Instruction(cfg))
+	if !strings.Contains(line, "one of: security, testing, performance, maintainability, reliability.") {
+		t.Errorf("parameter line = %q", line)
+	}
+
+	cfg.ReviewPasses = []string{PassSecurity, PassCorrectness}
+	line = parametersLine(t, Instruction(cfg))
+	for _, parameter := range []string{"testing", "performance", "maintainability", "reliability"} {
+		if strings.Contains(line, parameter) {
+			t.Errorf("without the %s pass requested the parameter line = %q", parameter, line)
+		}
+	}
+}
+
 func TestSpecBriefEndsWithTheSeverityScale(t *testing.T) {
 	if !strings.HasSuffix(passBriefs[PassSpec], severityRule+"\n"+severityRubric) {
 		t.Error("the spec brief does not end with severityRule and severityRubric")
@@ -571,8 +620,8 @@ func TestAnOlderRunnerGetsTodaysPrompt(t *testing.T) {
 		t.Errorf("parameter line = %q", got)
 	}
 	for _, c := range plan.Coverage {
-		if c.Parameter == "spec conformance" && (c.State != stateNotChecked || c.Reason != ReasonNoPass) {
-			t.Errorf("spec conformance = %+v, want not checked as before", c)
+		if c.Parameter == "spec conformance" && (c.State != stateNotChecked || c.Reason != ReasonNotRequested) {
+			t.Errorf("spec conformance = %+v, want not checked, not requested", c)
 		}
 	}
 }

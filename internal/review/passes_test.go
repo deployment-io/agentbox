@@ -122,10 +122,132 @@ func TestBuildCoverageCoversEveryParameterExactlyOnce(t *testing.T) {
 	if got := byParameter["correctness"]; got.State != stateSkipped || got.Reason != ReasonLockfileOnly {
 		t.Errorf("correctness = %+v, want skipped with the lockfile reason", got)
 	}
-	// The six with no pass in this release.
+	// The six this release has a pass for but nobody asked for.
 	for _, parameter := range []string{"spec conformance", "testing", "deploy readiness", "performance", "maintainability", "reliability"} {
-		if got := byParameter[parameter]; got.State != stateNotChecked || got.Reason != ReasonNoPass {
-			t.Errorf("%s = %+v, want not checked", parameter, got)
+		if got := byParameter[parameter]; got.State != stateNotChecked || got.Reason != ReasonNotRequested {
+			t.Errorf("%s = %+v, want not checked, not requested", parameter, got)
+		}
+	}
+}
+
+// Every pass in this release reports under a parameter, so no parameter is
+// left with "no pass" any more.
+func TestEveryParameterHasAPass(t *testing.T) {
+	for _, c := range BuildCoverage(nil, nil) {
+		if c.State != stateNotChecked || c.Reason != ReasonNotRequested {
+			t.Errorf("%s = %+v, want not checked, not requested", c.Parameter, c)
+		}
+	}
+}
+
+var allPasses = []string{PassSecurity, PassCorrectness, PassTesting, PassPerformance, PassMaintainability, PassReliability}
+
+// The four focused passes follow the documentation and lockfile rules, and
+// add their own for test-only and style-only changes.
+func TestSelectPassesGatesTheFocusedPasses(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		paths       []string
+		wantPasses  []string
+		wantSkipped map[string]string
+	}{
+		{
+			name:        "code runs every pass",
+			paths:       []string{"0-acme/app-server/handler.go"},
+			wantPasses:  allPasses,
+			wantSkipped: map[string]string{},
+		},
+		{
+			name:       "documentation only skips every pass",
+			paths:      []string{"README.md"},
+			wantPasses: nil,
+			wantSkipped: map[string]string{
+				PassSecurity: ReasonDocsOnly, PassCorrectness: ReasonDocsOnly,
+				PassTesting: ReasonDocsOnly, PassPerformance: ReasonDocsOnly,
+				PassMaintainability: ReasonDocsOnly, PassReliability: ReasonDocsOnly,
+			},
+		},
+		{
+			name:       "lockfiles only keep security alone",
+			paths:      []string{"0-acme/api/go.sum"},
+			wantPasses: []string{PassSecurity},
+			wantSkipped: map[string]string{
+				PassCorrectness: ReasonLockfileOnly,
+				PassTesting:     ReasonLockfileOnly, PassPerformance: ReasonLockfileOnly,
+				PassMaintainability: ReasonLockfileOnly, PassReliability: ReasonLockfileOnly,
+			},
+		},
+		{
+			name: "tests only stand performance and reliability down",
+			paths: []string{
+				"0-acme/api/handler_test.go", "1-acme/web/src/App.test.tsx", "1-acme/web/src/x.spec.mjs",
+				"2-acme/py/test_api.py", "2-acme/py/api_test.py", "0-acme/api/testdata/in.json",
+				"1-acme/web/src/__tests__/helpers.ts", "1-acme/web/src/__snapshots__/App.snap",
+			},
+			wantPasses:  []string{PassSecurity, PassCorrectness, PassTesting, PassMaintainability},
+			wantSkipped: map[string]string{PassPerformance: ReasonTestsOnly, PassReliability: ReasonTestsOnly},
+		},
+		{
+			name:        "a test beside code is an ordinary change",
+			paths:       []string{"0-acme/api/handler_test.go", "0-acme/api/handler.go"},
+			wantPasses:  allPasses,
+			wantSkipped: map[string]string{},
+		},
+		{
+			name:       "styles only stand testing, performance and reliability down",
+			paths:      []string{"1-acme/web/src/app.scss", "1-acme/web/src/BASE.CSS", "1-acme/web/a.sass", "1-acme/web/b.less", "1-acme/web/logo.png"},
+			wantPasses: []string{PassSecurity, PassCorrectness, PassMaintainability},
+			wantSkipped: map[string]string{
+				PassTesting: ReasonStylesOnly, PassPerformance: ReasonStylesOnly, PassReliability: ReasonStylesOnly,
+			},
+		},
+		{
+			name:        "a style beside code is an ordinary change",
+			paths:       []string{"1-acme/web/src/app.scss", "1-acme/web/src/App.tsx"},
+			wantPasses:  allPasses,
+			wantSkipped: map[string]string{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			passes, skipped := SelectPasses(allPasses, Diff{Paths: tc.paths}, "", "")
+			if !equalStrings(passes, tc.wantPasses) {
+				t.Errorf("passes = %v, want %v", passes, tc.wantPasses)
+			}
+			if len(skipped) != len(tc.wantSkipped) {
+				t.Errorf("skipped = %v, want %v", skipped, tc.wantSkipped)
+			}
+			for pass, reason := range tc.wantSkipped {
+				if skipped[pass] != reason {
+					t.Errorf("skipped[%q] = %q, want %q", pass, skipped[pass], reason)
+				}
+			}
+		})
+	}
+}
+
+// The test-only and style-only rules never reach the deploy or spec passes.
+func TestTestAndStyleRulesLeaveSpecAndDeployAlone(t *testing.T) {
+	for _, paths := range [][]string{{"0-acme/api/handler_test.go"}, {"1-acme/web/app.scss"}} {
+		_, skipped := SelectPasses([]string{PassSpec, PassDeploy}, Diff{Paths: paths}, someSpec, t.TempDir())
+		if _, ok := skipped[PassSpec]; ok {
+			t.Errorf("%v: spec skipped with %q", paths, skipped[PassSpec])
+		}
+		if skipped[PassDeploy] != ReasonNoDeployContext {
+			t.Errorf("%v: deploy skipped with %q, want %q", paths, skipped[PassDeploy], ReasonNoDeployContext)
+		}
+	}
+}
+
+func TestIsTestPath(t *testing.T) {
+	for p, want := range map[string]bool{
+		"a/b_test.go": true, "a/b.go": false, "a/test.go": false,
+		"a/App.test.tsx": true, "a/App.spec.js": true, "a/App.test.cjs": true, "a/App.test.py": false,
+		"a/test_x.py": true, "a/x_test.py": true, "a/testing.py": false, "a/contest.py": false,
+		"a/testdata/x.go": true, "a/__tests__/x.ts": true, "a/__snapshots__/x.snap": true,
+		"a/tests/x.go": false, "testdata": false,
+	} {
+		if got := isTestPath(p); got != want {
+			t.Errorf("isTestPath(%q) = %v, want %v", p, got, want)
 		}
 	}
 }
