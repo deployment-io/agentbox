@@ -365,7 +365,9 @@ gets the second):
 
 - the review can run commands — *"You may run the repository's build and test
   commands. They cannot change the repositories, so running them does not break
-  the instruction at the top. Prefer the narrowest command that exercises the
+  the instruction at the top. Do not rerun a command whose result the
+  implementer reported above: run one only to check something that result does
+  not cover. Prefer the narrowest command that exercises the
   change, such as the tests of the packages the diff touches, over the whole
   suite: this review round has a time limit. Report a failure as a finding only
   when this diff causes it, and say which command you ran. A failure caused by
