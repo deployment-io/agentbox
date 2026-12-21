@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -92,6 +93,11 @@ type Config struct {
 	// Codex); Claude Code reports usage only at the end, so the watcher
 	// never preempts it.
 	TokenBudget int
+
+	// RunDeadline is when the runner stops waiting for this container. From
+	// RUN_DEADLINE (Unix seconds); zero when absent or unreadable. It bounds
+	// agentbox's verify recheck, which runs nothing without one.
+	RunDeadline time.Time
 
 	// Mode is batch (default), interactive, review or qa — see the Mode*
 	// constants. From AGENT_MODE.
@@ -401,6 +407,8 @@ func Load() (*Config, error) {
 		c.TokenBudget = tb
 	}
 
+	c.RunDeadline = parseRunDeadline(os.Getenv("RUN_DEADLINE"))
+
 	if err := c.loadCredentials(); err != nil {
 		return nil, err
 	}
@@ -484,11 +492,45 @@ type ReviewVerifyResult struct {
 	Steps         []ReviewVerifyStep `json:"steps"`
 }
 
-// ReviewVerifyStep is one repository's line of that result.
+// ReviewVerifyStep is one repository's line of that result. RecheckRan and
+// RecheckPassed are agentbox's own rerun of the command on the final code,
+// not the implementer's claim.
 type ReviewVerifyStep struct {
-	Repo    string `json:"repo"`
-	Command string `json:"command"`
-	Passed  bool   `json:"passed"`
+	Repo          string `json:"repo"`
+	Command       string `json:"command"`
+	Passed        bool   `json:"passed"`
+	RecheckRan    bool   `json:"recheck_ran"`
+	RecheckPassed bool   `json:"recheck_passed"`
+}
+
+// parseRunDeadline reads RUN_DEADLINE as Unix seconds. Absent, unreadable or
+// non-positive is the zero time; whether it is still in the future is for
+// the caller to judge when it needs it.
+func parseRunDeadline(raw string) time.Time {
+	secs, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || secs <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(secs, 0)
+}
+
+// logReviewVerifyCounts says how much of the implementer's result agentbox
+// rechecked, once, when there are steps to count.
+func logReviewVerifyCounts(w io.Writer, v *ReviewVerifyResult) {
+	if v == nil || len(v.Steps) == 0 {
+		return
+	}
+	var rechecked, passed int
+	for _, s := range v.Steps {
+		if s.RecheckRan {
+			rechecked++
+			if s.RecheckPassed {
+				passed++
+			}
+		}
+	}
+	fmt.Fprintf(w, "[agentbox] review: implementer verify result: %d step(s), %d rechecked by agentbox (%d passed, %d failed)\n",
+		len(v.Steps), rechecked, passed, rechecked-passed)
 }
 
 // parseReviewVerifyResult reads the JSON object in REVIEW_VERIFY_RESULT.
@@ -546,6 +588,7 @@ func (c *Config) loadReviewInputs() error {
 	c.ReviewOpenFindings = openFindings
 
 	c.ReviewVerifyResult = parseReviewVerifyResult(os.Getenv("REVIEW_VERIFY_RESULT"))
+	logReviewVerifyCounts(os.Stderr, c.ReviewVerifyResult)
 
 	c.ReviewFixDiffs = parseReviewFixDiffs(os.Getenv("REVIEW_FIX_DIFFS"), c.WorkDir)
 

@@ -437,3 +437,53 @@ func TestLoadReviewModeAcceptsTheDeployPass(t *testing.T) {
 		t.Errorf("ReviewPasses = %v, want deploy kept", cfg.ReviewPasses)
 	}
 }
+
+// The round's log says how much of the implementer's result agentbox itself
+// rechecked, and says nothing when there are no steps to count.
+func TestLoadReviewModeLogsTheRecheckCounts(t *testing.T) {
+	const prefix = "[agentbox] review: implementer verify result:"
+	for _, tc := range []struct{ name, value, want string }{
+		{"no result", "", ""},
+		{"a rollup without steps", `{"ran":true,"passed":true,"command":"go test ./..."}`, ""},
+		{"an empty step list", `{"ran":true,"passed":true,"steps":[]}`, ""},
+		{
+			"steps, some rechecked",
+			`{"ran":true,"passed":false,"steps":[
+				{"repo":"0-a/api","passed":true,"recheck_ran":true,"recheck_passed":true},
+				{"repo":"1-a/web","passed":true,"recheck_ran":true,"recheck_passed":false},
+				{"repo":"2-a/cli","passed":true,"recheck_ran":true,"recheck_passed":true},
+				{"repo":"3-a/lib","passed":false},
+				{"repo":"4-a/doc","passed":true,"recheck_passed":true}]}`,
+			prefix + " 5 step(s), 3 rechecked by agentbox (2 passed, 1 failed)\n",
+		},
+		{
+			"one step rechecked and passing",
+			`{"ran":true,"passed":true,"steps":[{"repo":"0-a/api","passed":true,"recheck_ran":true,"recheck_passed":true}]}`,
+			prefix + " 1 step(s), 1 rechecked by agentbox (1 passed, 0 failed)\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"WORK_DIR":             t.TempDir(),
+				"ANTHROPIC_API_KEY":    "sk-ant-test",
+				"AGENT_MODE":           ModeReview,
+				"REVIEW_BASE_COMMITS":  `{"0-acme/api":"abc123"}`,
+				"REVIEW_VERIFY_RESULT": tc.value,
+			})
+			var loadErr error
+			stderr := captureStderr(t, func() { _, loadErr = Load() })
+			if loadErr != nil {
+				t.Fatalf("Load: %s", loadErr)
+			}
+			var got string
+			for _, line := range strings.SplitAfter(stderr, "\n") {
+				if strings.HasPrefix(line, prefix) {
+					got += line
+				}
+			}
+			if got != tc.want {
+				t.Errorf("logged %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

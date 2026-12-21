@@ -1,9 +1,16 @@
 package agent
 
 import (
+	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/deployment-io/agentbox/internal/config"
+	"github.com/deployment-io/agentbox/internal/result"
 )
 
 // realExitError returns a genuine *exec.ExitError ("exit status 1") so
@@ -110,5 +117,55 @@ func TestStderrTail(t *testing.T) {
 	got := stderrTail(long)
 	if r := []rune(got); len(r) != 201 || !strings.HasSuffix(got, "…") {
 		t.Errorf("stderrTail should cap at 200 runes + ellipsis, got len=%d", len([]rune(got)))
+	}
+}
+
+// The success path hands cfg.RunDeadline to the recheck: a single-repo run
+// whose passing rollup holds only because of an uncommitted change gets that
+// change rechecked, and its Passed stays as reported.
+func TestAnnotateVerifyBaselineRechecksAPassWithTheRunDeadline(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	workDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := makeRepo(t, workDir, "0-acme/api")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startCommits := recordStartCommits(workDir)
+
+	for _, tc := range []struct {
+		name     string
+		deadline time.Time
+		wantRan  bool
+	}{
+		{"with a deadline", time.Now().Add(time.Hour), true},
+		{"without one", time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{WorkDir: workDir, RunDeadline: tc.deadline}
+			oc := result.Outcome{
+				Status:       result.StatusSuccess,
+				VerifyResult: &result.VerifyResult{Ran: true, Passed: true, Command: "grep -q two a.txt"},
+			}
+			annotateVerifyBaseline(context.Background(), cfg, startCommits, &oc)
+
+			vr := oc.VerifyResult
+			if !vr.Passed {
+				t.Error("the recheck changed the rollup")
+			}
+			if !tc.wantRan {
+				if len(vr.Steps) != 0 {
+					t.Errorf("Steps = %+v, want none without a deadline", vr.Steps)
+				}
+				return
+			}
+			if len(vr.Steps) != 1 || !vr.Steps[0].RecheckRan || !vr.Steps[0].RecheckPassed {
+				t.Errorf("Steps = %+v, want one passing recheck", vr.Steps)
+			}
+		})
 	}
 }

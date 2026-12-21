@@ -425,7 +425,9 @@ func failedReviewOutcome(cfg *config.Config, agentVersion string, err error) res
 
 // annotateVerifyBaseline replays each failed verification step on the commit
 // its repository was checked out at when the run began, so the consumer can
-// tell a failure this run introduced from one it inherited.
+// tell a failure this run introduced from one it inherited. It then reruns
+// each passing step on a snapshot of the final code, so the reviewer can be
+// told which passes agentbox confirmed.
 //
 // Only on the SUCCESS path: the runner's verify gate is unreachable when the
 // status is anything else, so replaying there would spend minutes producing
@@ -435,11 +437,14 @@ func annotateVerifyBaseline(ctx context.Context, cfg *config.Config, startCommit
 	if oc.Status != result.StatusSuccess || oc.VerifyResult == nil {
 		return
 	}
-	verify.Annotate(ctx, oc.VerifyResult, verify.Options{
+	opts := verify.Options{
 		WorkDir:      cfg.WorkDir,
 		StartCommits: startCommits,
 		Log:          os.Stderr,
-	})
+		RunDeadline:  cfg.RunDeadline,
+	}
+	verify.Annotate(ctx, oc.VerifyResult, opts)
+	verify.Recheck(ctx, oc.VerifyResult, opts)
 }
 
 // agentboxInputEnv are env vars that form agentbox's OWN input contract
@@ -454,6 +459,9 @@ func annotateVerifyBaseline(ctx context.Context, cfg *config.Config, startCommit
 var agentboxInputEnv = map[string]bool{
 	"STEP_PROMPT":            true,
 	"PREVIOUS_STEPS_SUMMARY": true,
+	// RUN_DEADLINE bounds agentbox's own verify recheck; the agent has no
+	// use for it.
+	"RUN_DEADLINE": true,
 	// Interactive-mode inputs (read by config.Load; the agent receives the
 	// equivalents via CLI args from BuildInteractiveArgs, not the env).
 	"AGENT_MODE":                true,

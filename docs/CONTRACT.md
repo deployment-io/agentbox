@@ -36,6 +36,7 @@ logs, and read `/tmp/result.json` (or `$RESULT_PATH`) after exit.
 | `CODEX_VERSION` | Pinned `@openai/codex` version installed on first container run (empty = latest). Ignored when `AGENT_TYPE` is not `codex`. |
 | `OPENCODE_VERSION` | Pinned `opencode-ai` (npm) version installed on first container run (empty = latest). Baked into the image as an ENV default; overridable at runtime. Ignored when `AGENT_TYPE` is not `opencode`. |
 | `NO_ACTIVITY_TIMEOUT` | Go duration string (e.g. `10m`, `90s`). If no agent output arrives within this window, agentbox kills the subprocess and exits with status `timeout` (exit code 4). Default: `10m`. Set to `0` to disable. |
+| `RUN_DEADLINE` | Unix seconds: when the runner stops waiting for this container. Bounds agentbox's [verify recheck](#verify_result): the recheck budget ends at the earlier of now + 15 minutes and `RUN_DEADLINE` − 3 minutes (the margin leaves time to write `result.json`). Absent, unparseable or not in the future: no recheck runs, and agentbox logs `[agentbox] verify: recheck skipped: no RUN_DEADLINE`. Stripped from the agent's environment. |
 | `RESULT_PATH` | Override where `/result.json` is written. Default: `/tmp/result.json`. |
 | `ADDITIONAL_ALLOWED_HOSTS` | Comma-separated list of additional hostnames the agent can reach (e.g. `nexus.corp.local,api.linear.app`). Unioned with the active Driver's built-in allowlist (`api.anthropic.com,registry.npmjs.org` for `claude-code`). Empty / unset = only Driver-declared hosts are reachable. See [Network Restrictions](#network-restrictions). |
 | `AGENTBOX_BLOCK_PRIVATE_IPS` | When `1` / `true` / unset (default): the proxy resolves each CONNECT target and rejects the request if any resolved IP is in a private/special range (RFC 1918, 169.254/16 cloud metadata, ULA, loopback, multicast, CGN, …). Closes the SSRF / metadata-IP-via-DNS attack class. Set to `0` / `false` / `no` for runners that legitimately need to reach internal-IP destinations (self-hosted GitLab on `10.0.x.x`, internal Nexus, etc.). See [Network Restrictions](#network-restrictions). |
@@ -391,7 +392,7 @@ of pairing the two halves.
 
 | Variable | Description |
 |---|---|
-| `REVIEW_VERIFY_RESULT` | JSON object with the implementer's self-reported build/test outcome: `{"ran":bool,"passed":bool,"command":string,"skipped_reason":string,"pre_existing":bool,"steps":[{"repo":string,"command":string,"passed":bool}]}` — the same shape agentbox emits as [`verify_result`](#verify_result). All fields optional. Optional as a whole, and **advisory**: unlike `REVIEW_OPEN_FINDINGS`, a malformed value is IGNORED with a line on stderr instead of failing the load, because throwing away the whole examination to protect a line of context is the worse trade. Review mode only. |
+| `REVIEW_VERIFY_RESULT` | JSON object with the implementer's self-reported build/test outcome: `{"ran":bool,"passed":bool,"command":string,"skipped_reason":string,"pre_existing":bool,"steps":[{"repo":string,"command":string,"passed":bool,"recheck_ran":bool,"recheck_passed":bool}]}` — the same shape agentbox emits as [`verify_result`](#verify_result). All fields optional. `recheck_ran` / `recheck_passed` are agentbox's own rerun of a passing step on the final code (written by agentbox in the implement run, not by the implementer); the reviewer's line for such a step ends `— rechecked by agentbox: passed` or `— rechecked by agentbox: FAILED`. When there are steps, the round logs `[agentbox] review: implementer verify result: <n> step(s), <k> rechecked by agentbox (<p> passed, <f> failed)`. Optional as a whole, and **advisory**: unlike `REVIEW_OPEN_FINDINGS`, a malformed value is IGNORED with a line on stderr instead of failing the load, because throwing away the whole examination to protect a line of context is the worse trade. Review mode only. |
 | `REVIEW_EFFORT` | Reasoning effort for the review run: `low`, `medium`, `high`, `xhigh` or `max` (trimmed, case-insensitive). Any other non-empty value prints `warning: REVIEW_EFFORT=<value> is not one of low, medium, high, xhigh, max; using the model's default effort` to stderr and the run uses the model's default; it never fails the load. Empty / unset = the model's default, and the agent's arguments are exactly as without this variable. Review mode only — batch and interactive runs ignore it. Stripped from the agent's environment. |
 
 **How `REVIEW_EFFORT` reaches each agent.** Only when it is set; each driver
@@ -977,7 +978,9 @@ Written on exit. Schema:
       {
         "repo": "1-acme/web",
         "command": "npm test",
-        "passed": true
+        "passed": true,
+        "recheck_ran": true,
+        "recheck_passed": true
       }
     ]
   }
@@ -1050,6 +1053,9 @@ Each entry in `steps` describes one repository's verification:
 | `baseline_ran` | **agentbox** | Whether a baseline comparison was actually carried out. |
 | `baseline_passed` | **agentbox** | Whether the same command passed on the baseline. Meaningful only when `baseline_ran` is true. |
 | `baseline_stderr_tail` | **agentbox** | Output of the baseline run, present when the baseline also failed. |
+| `recheck_ran` | **agentbox** | Whether agentbox's recheck of a PASSING step ran to an exit status. See below. |
+| `recheck_passed` | **agentbox** | Whether the recheck exited 0. Meaningful only when `recheck_ran` is true. |
+| `recheck_tail` | **agentbox** | Output tail of the recheck, present when it failed. |
 
 **Baseline** means *the commit each repository was checked out at when
 agentbox started* — recorded before the agent subprocess is spawned, not read
@@ -1083,6 +1089,25 @@ and the whole pass only runs when `status` is `success`.
 Consumers are expected to gate a commit / push on `ran && !passed &&
 !pre_existing`, and to surface a pre-existing failure to the user instead of
 discarding the run's work.
+
+**Recheck.** After the baseline replay, and also only when `status` is
+`success`, agentbox reruns every PASSING step's command on a snapshot of the
+final code, so a reported pass is not only the agent's claim. A single-repository
+run that reported a passing rollup without `steps` gets the one step synthesised
+first; with two or more repositories and no `steps`, nothing is rechecked. The
+snapshot is an unreferenced commit (`agentbox verify recheck`, by
+`agentbox <agentbox@localhost>`) built from a copy of the repository's index
+with `git add -A`, `git write-tree` and `git commit-tree`; the command runs on
+it in a worktree exactly as a baseline replay does. The working tree, index,
+HEAD, refs and stash are untouched: the only lasting write is objects in the
+object store. Files git ignores are not in the snapshot, so a command that
+needs one (a local `.env`, a build output) can fail the recheck though it
+passed for the agent. The recheck budget is bounded by `RUN_DEADLINE` (see
+above), which also covers making the snapshot and checking it out, and each
+step by the 10m per-step timeout; a step that cannot start or finish in time
+reports `recheck_ran: false`. The recheck never changes `passed`,
+`pre_existing` or the rollup, so it does not affect the commit gate. Like the
+baseline fields, any `recheck_*` value the agent wrote is discarded.
 
 #### `review_result`
 
