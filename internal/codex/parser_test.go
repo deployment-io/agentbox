@@ -126,3 +126,96 @@ func TestParser_AuthFailureClassified(t *testing.T) {
 		t.Error("IsAuthFailure should be true for an api-key/401 error")
 	}
 }
+
+// Event lines as `codex exec --json` prints them. A reconnect is a top-level
+// "error" event with nothing in its shape that marks it as transient.
+const (
+	reconnectLine = `{"type":"error","message":"Reconnecting... 2/5 (unexpected status 404 Not Found)"}`
+	turnDoneLine  = `{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}`
+)
+
+// TestParser_ErrorScopedToItsTurn: an "error" event only counts when the turn
+// it happened in never completes; "turn.failed" always counts.
+func TestParser_ErrorScopedToItsTurn(t *testing.T) {
+	cases := []struct {
+		name       string
+		lines      []string
+		wantReason string // "" means the run must not be an error
+		wantAuth   bool
+	}{
+		{
+			name:  "completed after transient errors",
+			lines: []string{reconnectLine, reconnectLine, turnDoneLine},
+		},
+		{
+			name:  "completed after an error worded differently",
+			lines: []string{`{"type":"error","message":"stream hiccup"}`, turnDoneLine},
+		},
+		{
+			name:  "completed after a transient auth-looking error",
+			lines: []string{`{"type":"error","message":"retrying (unexpected status 429)"}`, turnDoneLine},
+		},
+		{
+			name:  "each turn recovers",
+			lines: []string{reconnectLine, turnDoneLine, reconnectLine, turnDoneLine},
+		},
+		{
+			name:       "transient errors never followed by completion report the last one",
+			lines:      []string{reconnectLine, `{"type":"error","message":"stream disconnected"}`},
+			wantReason: "stream disconnected",
+		},
+		{
+			name:       "error in a later turn that never completes",
+			lines:      []string{turnDoneLine, `{"type":"error","message":"boom"}`},
+			wantReason: "boom",
+		},
+		{
+			name:       "recovered error does not leak into a later failure",
+			lines:      []string{`{"type":"error","message":"status 429"}`, turnDoneLine, `{"type":"error","message":"boom"}`},
+			wantReason: "boom",
+		},
+		{
+			name:       "turn.failed message wins over the reconnects before it",
+			lines:      []string{reconnectLine, `{"type":"turn.failed","error":{"message":"model gone"}}`},
+			wantReason: "model gone",
+		},
+		{
+			name:       "turn.failed without a message falls back to the error before it",
+			lines:      []string{`{"type":"error","message":"boom"}`, `{"type":"turn.failed"}`},
+			wantReason: "boom",
+		},
+		{
+			name:       "turn.failed is not cleared by a later completed turn",
+			lines:      []string{`{"type":"turn.failed","error":{"message":"model gone"}}`, turnDoneLine},
+			wantReason: "model gone",
+		},
+		{
+			name:       "auth cause seen only in the retries of a failed turn",
+			lines:      []string{`{"type":"error","message":"retrying (401 Unauthorized)"}`, `{"type":"turn.failed","error":{"message":"retry limit reached"}}`},
+			wantReason: "retry limit reached",
+			wantAuth:   true,
+		},
+		{
+			name:       "auth error with no completion",
+			lines:      []string{`{"type":"error","message":"401 Unauthorized"}`},
+			wantReason: "401 Unauthorized",
+			wantAuth:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newJSONLParser()
+			p.Consume(strings.NewReader(strings.Join(tc.lines, "\n")))
+			st := p.State()
+			if want := tc.wantReason != ""; st.IsError != want {
+				t.Errorf("IsError = %v, want %v", st.IsError, want)
+			}
+			if st.FailureReason != tc.wantReason {
+				t.Errorf("FailureReason = %q, want %q", st.FailureReason, tc.wantReason)
+			}
+			if st.IsAuthFailure != tc.wantAuth {
+				t.Errorf("IsAuthFailure = %v, want %v", st.IsAuthFailure, tc.wantAuth)
+			}
+		})
+	}
+}
