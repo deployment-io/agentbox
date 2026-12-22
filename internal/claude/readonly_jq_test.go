@@ -22,7 +22,7 @@ func TestReadOnlyAllowlistCarriesJq(t *testing.T) {
 	// The whole list is still side-effect free: jq reads a file and prints to
 	// stdout, which is the exposure `Bash(cat *)` already carries.
 	args := (&Driver{}).BuildInteractiveArgs(&config.Config{Mode: config.ModeInteractive, ReadOnly: true})
-	if !slices.Contains(args, "Bash(jq *)") {
+	if !slices.Contains(allowlistAfter(t, args, indexOf(args, "--allowedTools")), "Bash(jq *)") {
 		t.Errorf("a read-only session was not given the jq entry: %v", args)
 	}
 	if slices.Contains(args, "--dangerously-skip-permissions") {
@@ -71,7 +71,7 @@ func TestReadOnlySessionGetsRepoGit(t *testing.T) {
 	}
 	d := &Driver{}
 	args := d.BuildInteractiveArgs(&config.Config{Mode: config.ModeInteractive, ReadOnly: true, AppendSystemPrompt: "base"})
-	if !slices.Contains(args, "Bash(agentbox repo-git *)") {
+	if !slices.Contains(allowlistAfter(t, args, indexOf(args, "--allowedTools")), "Bash(agentbox repo-git *)") {
 		t.Errorf("a read-only session was not given repo-git: %v", args)
 	}
 	if v, _ := argValue(args, "--append-system-prompt"); v != "base\n\n"+readOnlyGitPrompt {
@@ -92,5 +92,15 @@ func TestReadOnlySessionGetsRepoGit(t *testing.T) {
 	}
 	if args := d.BuildInteractiveArgs(&config.Config{Mode: config.ModeInteractive}); hasArg(args, "--append-system-prompt") {
 		t.Errorf("a non-read-only session without a prompt got one: %v", args)
+	}
+}
+
+// The allowlist travels as one comma-joined value, so an entry containing a
+// comma would be read as two rules.
+func TestNoAllowlistEntryContainsAComma(t *testing.T) {
+	for _, entry := range slices.Concat(readOnlyAllowedTools, reviewAllowedTools(true), qaAllowedTools(qaConfig())) {
+		if strings.Contains(entry, ",") {
+			t.Errorf("allowlist entry %q contains a comma", entry)
+		}
 	}
 }

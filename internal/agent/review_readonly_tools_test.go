@@ -45,7 +45,10 @@ func allowedTools(t *testing.T, cfg *config.Config) []string {
 	if i < 0 {
 		t.Fatalf("a review run has no --allowedTools allowlist: %v", args)
 	}
-	return args[i+1:]
+	if i != len(args)-2 {
+		t.Fatalf("--allowedTools is not the final flag with a single value: %q", args)
+	}
+	return strings.Split(args[i+1], ",")
 }
 
 // A probe that finds a writable repository withdraws the claim, and the

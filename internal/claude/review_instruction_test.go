@@ -72,12 +72,7 @@ func TestBuildArgsMakesReviewReadOnly(t *testing.T) {
 	if idx < 0 {
 		t.Fatalf("review mode has no --allowedTools allowlist: %v", args)
 	}
-	// Variadic: --allowedTools consumes every following token, so it has to
-	// be last or it swallows a flag.
-	if idx != len(args)-1-len(readOnlyAllowedTools) {
-		t.Errorf("--allowedTools is not the final flag; it would consume the arguments after it: %v", args)
-	}
-	for _, entry := range args[idx+1:] {
+	for _, entry := range allowlistAfter(t, args, idx) {
 		if strings.HasPrefix(entry, "Write") || strings.HasPrefix(entry, "Edit") {
 			t.Errorf("allowlist entry %q can modify the tree", entry)
 		}
@@ -105,7 +100,7 @@ func TestReviewGetsUnrestrictedBashOnVerifiedReadOnlyMounts(t *testing.T) {
 	if idx < 0 {
 		t.Fatalf("review mode has no --allowedTools allowlist: %v", args)
 	}
-	allowed := args[idx+1:]
+	allowed := allowlistAfter(t, args, idx)
 	if indexOf(allowed, "Bash") < 0 {
 		t.Errorf("read-only mounts did not grant a plain Bash: %v", allowed)
 	}
@@ -132,10 +127,6 @@ func TestReviewGetsUnrestrictedBashOnVerifiedReadOnlyMounts(t *testing.T) {
 	if indexOf(args, "--mcp-config") >= 0 {
 		t.Error("read-only mounts wired MCP tools into a review")
 	}
-	// Still variadic, so it still has to be last.
-	if idx != len(args)-1-len(allowed) {
-		t.Errorf("--allowedTools is not the final flag: %v", args)
-	}
 }
 
 // Without the claim — an older runner, or a probe that found a writable
@@ -154,7 +145,7 @@ func TestReviewKeepsTheAllowlistWithoutVerifiedReadOnlyMounts(t *testing.T) {
 	if idx < 0 {
 		t.Fatalf("review mode has no --allowedTools allowlist: %v", args)
 	}
-	allowed := args[idx+1:]
+	allowed := allowlistAfter(t, args, idx)
 	if len(allowed) != len(readOnlyAllowedTools) {
 		t.Fatalf("allowlist = %v, want the read-only list %v", allowed, readOnlyAllowedTools)
 	}
@@ -179,6 +170,18 @@ func TestBuildArgsKeepsBatchModeAutonomous(t *testing.T) {
 	if indexOf(args, "--allowedTools") >= 0 {
 		t.Errorf("batch mode gained a read-only allowlist: %v", args)
 	}
+}
+
+// allowlistAfter returns the entries of the --allowedTools at args[i]. The list
+// must be ONE comma-joined value (Claude Code refuses some lists given as
+// several) and the last argument (the flag is variadic, so it would swallow
+// anything after it).
+func allowlistAfter(t *testing.T, args []string, i int) []string {
+	t.Helper()
+	if i != len(args)-2 {
+		t.Fatalf("--allowedTools is not the final flag with a single value: %q", args)
+	}
+	return strings.Split(args[i+1], ",")
 }
 
 func indexOf(args []string, want string) int {
