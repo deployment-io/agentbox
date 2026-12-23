@@ -260,7 +260,9 @@ func (d *Driver) BuildArgs(cfg *config.Config) []string {
 		// (set above) auto-allows the tools, so no approval prompt; a
 		// production QA run, which has no bypass, needs an approval mode
 		// instead, which every QA run sets (mcpServerArgs).
-		// The pinned 0.158.0 registers servers from these -c overrides.
+		// 0.179.0 still registers servers from these -c overrides. Codex's
+		// 0.175.0 release notes deprecate -c and restrict it to legacy keys, so
+		// re-check every -c key agentbox passes on each Codex bump.
 		args = append(args, mcpServerArgs(cfg)...)
 	}
 	// A review's and a QA run's prompt travels on stdin (see Stdin). With no
@@ -302,10 +304,10 @@ func trailingInstruction(cfg *config.Config) string {
 // default_tools_approval_mode to "approve". A PRODUCTION QA run needs it: it
 // runs under --sandbox read-only without
 // --dangerously-bypass-approvals-and-sandbox, where `codex exec` behaves as
-// approval policy "never" — and on the pinned 0.158.0 an MCP tool without
+// approval policy "never" — and on 0.158.0 an MCP tool without
 // read-only annotations then "requires approval, but approval policy is
 // never" and is rejected before it reaches the server (verified end-to-end
-// against the pinned binary with a fake model endpoint and MCP server). With
+// against that binary with a fake model endpoint and MCP server). With
 // "approve" the tools run without a prompt and the sandbox stays read-only.
 // A PREVIEW QA run carries the bypass flag (see BuildArgs), so the key is
 // harmless there. The implement path needs no such key: the bypass flag

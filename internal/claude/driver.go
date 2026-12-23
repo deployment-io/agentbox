@@ -228,13 +228,11 @@ func (d *Driver) BuildArgs(cfg *config.Config) []string {
 		// on verified read-only mounts, where its Bash patterns collapse into
 		// a plain Bash so the reviewer can run the build and tests — see
 		// reviewAllowedTools for why that is the mounts' guarantee to give.
-		args = append(args, "--allowedTools")
-		args = append(args, reviewAllowedTools(cfg.ReviewReadOnlyMounts)...)
+		args = append(args, allowedToolsArgs(reviewAllowedTools(cfg.ReviewReadOnlyMounts))...)
 	}
 	if qaing {
 		// Appended LAST for the same reason.
-		args = append(args, "--allowedTools")
-		args = append(args, qaAllowedTools(cfg)...)
+		args = append(args, allowedToolsArgs(qaAllowedTools(cfg))...)
 	}
 	return args
 }

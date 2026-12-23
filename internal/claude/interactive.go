@@ -98,6 +98,18 @@ func reviewAllowedTools(readOnlyMounts bool) []string {
 	return out
 }
 
+// allowedToolsArgs renders an allowlist as --allowedTools and ONE
+// comma-joined value. Claude Code's changelog says that since 2.1.333 it stops
+// the launch on some lists given as several values, and to put the list in one
+// value. Today's lists still start either way (checked on 2.1.283 and
+// 2.1.355), so this is a precaution. Claude Code splits the value on commas
+// and spaces outside parentheses, so a pattern containing spaces
+// ("Bash(git log *)") stays whole; an entry must not contain a comma or an
+// unclosed parenthesis, which would swallow the entries after it.
+func allowedToolsArgs(tools []string) []string {
+	return []string{"--allowedTools", strings.Join(tools, ",")}
+}
+
 // readOnlyGitPrompt is appended to a read-only session's system prompt: how
 // to run git there, since a plain git command is refused.
 const readOnlyGitPrompt = "Git: a plain git command is refused here (your working directory isn't a repository, and changing into one before git needs an approval nobody can give). Run git through `agentbox repo-git <repository directory> <log|diff|show|blame|status> [arguments]`, where the repository directory is the directory under your working directory that holds the repository (e.g. `agentbox repo-git 0-deployment-io/agentbox log --oneline -20`). Compare with a base branch as origin/<branch> (e.g. `diff --stat origin/main...HEAD`). It reads only what is already checked out: no fetch, no network. Never ask the person to approve a command — they can't, and a refused command stays refused; work with what you can run."
@@ -137,11 +149,8 @@ func (d *Driver) BuildInteractiveArgs(cfg *config.Config) []string {
 		// Whitelist only; deliberately NO --dangerously-skip-permissions,
 		// which would bypass the allowlist and defeat read-only safety.
 		// Appended last: --allowedTools is variadic, so it consumes every
-		// following token until end-of-args. Each entry is its own argv
-		// token, so a pattern containing spaces ("Bash(git log *)") stays
-		// atomic — no shell splitting.
-		args = append(args, "--allowedTools")
-		args = append(args, readOnlyAllowedTools...)
+		// following token until end-of-args.
+		args = append(args, allowedToolsArgs(readOnlyAllowedTools)...)
 	} else {
 		// Non-read-only interactive sessions still skip the interactive
 		// permission prompts — there is no human at the CLI to answer them.
