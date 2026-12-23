@@ -260,8 +260,9 @@ func (d *Driver) BuildArgs(cfg *config.Config) []string {
 		// (set above) auto-allows the tools, so no approval prompt; a
 		// production QA run, which has no bypass, needs an approval mode
 		// instead, which every QA run sets (mcpServerArgs).
-		// 0.179.0 still registers servers from these -c overrides, though Codex
-		// deprecated -c in 0.175 and now rejects keys outside a fixed list.
+		// 0.179.0 still registers servers from these -c overrides. Codex's
+		// 0.175.0 release notes deprecate -c and restrict it to legacy keys, so
+		// re-check every -c key agentbox passes on each Codex bump.
 		args = append(args, mcpServerArgs(cfg)...)
 	}
 	// A review's and a QA run's prompt travels on stdin (see Stdin). With no

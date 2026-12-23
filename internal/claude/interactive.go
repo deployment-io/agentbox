@@ -99,10 +99,13 @@ func reviewAllowedTools(readOnlyMounts bool) []string {
 }
 
 // allowedToolsArgs renders an allowlist as --allowedTools and ONE
-// comma-joined value. Since 2.1.333 Claude Code refuses to start on some lists
-// given as several values. It splits the value on commas and spaces outside
-// parentheses, so a pattern containing spaces ("Bash(git log *)") stays whole;
-// no entry may contain a comma.
+// comma-joined value. Claude Code's changelog says that since 2.1.333 it stops
+// the launch on some lists given as several values, and to put the list in one
+// value. Today's lists still start either way (checked on 2.1.283 and
+// 2.1.355), so this is a precaution. Claude Code splits the value on commas
+// and spaces outside parentheses, so a pattern containing spaces
+// ("Bash(git log *)") stays whole; an entry must not contain a comma or an
+// unclosed parenthesis, which would swallow the entries after it.
 func allowedToolsArgs(tools []string) []string {
 	return []string{"--allowedTools", strings.Join(tools, ",")}
 }

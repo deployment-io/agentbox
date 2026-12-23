@@ -96,11 +96,17 @@ func TestReadOnlySessionGetsRepoGit(t *testing.T) {
 }
 
 // The allowlist travels as one comma-joined value, so an entry containing a
-// comma would be read as two rules.
-func TestNoAllowlistEntryContainsAComma(t *testing.T) {
-	for _, entry := range slices.Concat(readOnlyAllowedTools, reviewAllowedTools(true), qaAllowedTools(qaConfig())) {
+// comma would be read as two rules, and one with an unclosed parenthesis would
+// swallow the entries after it.
+func TestAllowlistEntriesSurviveJoining(t *testing.T) {
+	qa := qaConfig()
+	qa.QAAPIRequestTool, qa.QAAPISignInTool = true, true
+	for _, entry := range slices.Concat(readOnlyAllowedTools, reviewAllowedTools(false), reviewAllowedTools(true), qaAllowedTools(qaConfig()), qaAllowedTools(qa)) {
 		if strings.Contains(entry, ",") {
 			t.Errorf("allowlist entry %q contains a comma", entry)
+		}
+		if strings.Count(entry, "(") != strings.Count(entry, ")") {
+			t.Errorf("allowlist entry %q has unbalanced parentheses", entry)
 		}
 	}
 }
