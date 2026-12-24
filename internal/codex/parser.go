@@ -31,9 +31,30 @@ type jsonlParser struct {
 	filesChanged map[string]struct{}
 	turns        int
 	usage        result.TokenUsage
-	isError      bool
-	errorMessage string
 	model        string
+
+	// turnError holds the "error" events of the turn in progress. Codex
+	// reports each dropped-and-retried connection as one, shaped exactly like
+	// a fatal error, so only the turn's outcome tells them apart:
+	// turn.completed discards it.
+	turnError codexFailure
+	// failure is the first turn.failed. No later event clears it.
+	failure codexFailure
+}
+
+// codexFailure is an error Codex reported. The zero value is "no error".
+type codexFailure struct {
+	set     bool
+	message string // latest non-empty message: the terminal one follows the retries
+	auth    bool   // any message looked auth / rate-limit related
+}
+
+func (f *codexFailure) add(msg string) {
+	f.set = true
+	if msg != "" {
+		f.message = msg
+	}
+	f.auth = f.auth || agent.HasAuthKeyword(strings.ToLower(msg))
 }
 
 func newJSONLParser() *jsonlParser {
@@ -60,14 +81,15 @@ func (p *jsonlParser) State() agent.ParsedState {
 	defer p.mu.Unlock()
 	summary, prTitle := splitPRTitleTrailer(p.finalMessage)
 	summary, verify := splitVerifyTrailer(summary)
+	failure := p.failureLocked()
 	return agent.ParsedState{
 		ChangesSummary: summary,
 		FilesChanged:   p.filesChangedSortedLocked(),
 		TokenUsage:     p.usage,
 		Turns:          p.turns,
-		IsError:        p.isError,
-		IsAuthFailure:  p.isAuthFailureLocked(),
-		FailureReason:  p.failureReasonLocked(),
+		IsError:        failure.set,
+		IsAuthFailure:  failure.auth,
+		FailureReason:  failure.message,
 		Model:          p.model,
 		PRTitle:        prTitle,
 		VerifyResult:   verify,
@@ -93,6 +115,7 @@ func (p *jsonlParser) processLine(line []byte) {
 	case "turn.completed":
 		p.mu.Lock()
 		p.turns++
+		p.turnError = codexFailure{}
 		if ev.Usage != nil {
 			// Codex reports per-turn usage; accumulate the billed totals across
 			// turns. Following OpenAI's accounting: input_tokens already includes
@@ -107,8 +130,18 @@ func (p *jsonlParser) processLine(line []byte) {
 			p.usage.CacheReadTokens += ev.Usage.CachedInputTokens
 		}
 		p.mu.Unlock()
-	case "turn.failed", "error":
-		p.setError(ev.failureMessage())
+	case "error":
+		p.mu.Lock()
+		p.turnError.add(ev.failureMessage())
+		p.mu.Unlock()
+	case "turn.failed":
+		p.mu.Lock()
+		p.turnError.add(ev.failureMessage())
+		if !p.failure.set {
+			p.failure = p.turnError
+		}
+		p.turnError = codexFailure{}
+		p.mu.Unlock()
 	case "item.completed":
 		p.processItem(ev.Item)
 	}
@@ -190,15 +223,6 @@ func (p *jsonlParser) processItem(raw json.RawMessage) {
 	}
 }
 
-func (p *jsonlParser) setError(msg string) {
-	p.mu.Lock()
-	p.isError = true
-	if msg != "" && p.errorMessage == "" {
-		p.errorMessage = msg
-	}
-	p.mu.Unlock()
-}
-
 // filesChangedSortedLocked returns a sorted snapshot of the changed-file
 // set. Caller must hold p.mu.
 func (p *jsonlParser) filesChangedSortedLocked() []string {
@@ -210,25 +234,15 @@ func (p *jsonlParser) filesChangedSortedLocked() []string {
 	return out
 }
 
-// failureReasonLocked surfaces the agent's own error text (prefixed with
-// the binary name by the orchestrator). Codex carries no structured
-// subtype like Claude's error_max_turns, so the raw message is the best
-// signal. Caller must hold p.mu.
-func (p *jsonlParser) failureReasonLocked() string {
-	if p.isError {
-		return p.errorMessage
+// failureLocked returns the error to report, if any: a failed turn, else the
+// errors of a turn that hasn't completed. Codex carries no structured subtype
+// like Claude's error_max_turns, so its raw message is the best signal.
+// Caller must hold p.mu.
+func (p *jsonlParser) failureLocked() codexFailure {
+	if p.failure.set {
+		return p.failure
 	}
-	return ""
-}
-
-// isAuthFailureLocked reports whether the failure looks auth / rate-limit
-// related, so the orchestrator can exit 2 (ExitAuthFailure). Caller must
-// hold p.mu.
-func (p *jsonlParser) isAuthFailureLocked() bool {
-	if !p.isError {
-		return false
-	}
-	return agent.HasAuthKeyword(strings.ToLower(p.errorMessage))
+	return p.turnError
 }
 
 // --- Final-message trailer parsing ---------------------------------------

@@ -172,6 +172,24 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// errorParams is the payload of an "error" notification.
+type errorParams struct {
+	Error struct {
+		Message           string `json:"message"`
+		AdditionalDetails string `json:"additionalDetails"`
+	} `json:"error"`
+	Message   string `json:"message"`
+	WillRetry bool   `json:"willRetry"`
+}
+
+// message prefers the documented nested text, tolerating a flat one.
+func (p errorParams) message() string {
+	if p.Error.Message != "" {
+		return p.Error.Message
+	}
+	return p.Message
+}
+
 // --- reader ---
 
 type rpcReader struct {
@@ -317,11 +335,16 @@ func (r *rpcReader) runTurn(out agent.InteractiveSink) error {
 			_ = out.ForwardTurnEnd()
 			return nil
 		case "error":
-			var p struct {
-				Message string `json:"message"`
-			}
+			var p errorParams
 			_ = json.Unmarshal(m.Params, &p)
-			return fmt.Errorf("codex app-server error: %s", p.Message)
+			if p.WillRetry {
+				// The server is retrying (e.g. a dropped connection) and the
+				// turn is still running.
+				fmt.Fprintf(r.log, "[codex] retrying after error: %s\n",
+					oneLine(p.message()+" "+p.Error.AdditionalDetails, textExcerptLen))
+				continue
+			}
+			return fmt.Errorf("codex app-server error: %s", p.message())
 		}
 		// Responses (m.ID != nil) and other notifications are ignored.
 	}
