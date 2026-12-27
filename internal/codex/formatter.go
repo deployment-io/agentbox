@@ -155,7 +155,13 @@ func formatCodexJSONLine(line []byte) (string, bool) {
 		if msg == "" {
 			msg = "unknown error"
 		}
-		return "✗ " + oneLine(msg, textExcerptLen), true
+		mark := "✗ "
+		if ev.Type == "error" {
+			// Often a dropped connection Codex is retrying, and nothing in the
+			// event says so: only turn.failed is known to be a failure.
+			mark = "↻ "
+		}
+		return mark + oneLine(msg, textExcerptLen), true
 	case "item.started", "item.completed":
 		return formatCodexItem(ev.Type == "item.completed", ev.Item), true
 	}

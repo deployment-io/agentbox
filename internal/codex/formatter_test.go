@@ -85,6 +85,34 @@ func TestFormatCodexJSONLine_Events(t *testing.T) {
 	}
 }
 
+// An "error" event may be a retry the run recovers from, so only
+// "turn.failed" is marked as a failure.
+func TestFormatCodexJSONLine_ErrorMarks(t *testing.T) {
+	long := strings.Repeat("x", textExcerptLen+50)
+	capped := strings.Repeat("x", textExcerptLen-1) + "…"
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{"error", `{"type":"error","message":"Reconnecting... 2/5"}`, "↻ Reconnecting... 2/5"},
+		{"error worded differently", `{"type":"error","message":"stream hiccup"}`, "↻ stream hiccup"},
+		{"error without a message", `{"type":"error"}`, "↻ unknown error"},
+		{"error capped", `{"type":"error","message":"` + long + `"}`, "↻ " + capped},
+		{"turn.failed", `{"type":"turn.failed","error":{"message":"model gone"}}`, "✗ model gone"},
+		{"turn.failed without a message", `{"type":"turn.failed"}`, "✗ unknown error"},
+		{"turn.failed capped", `{"type":"turn.failed","error":{"message":"` + long + `"}}`, "✗ " + capped},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := formatCodexJSONLine([]byte(tc.line))
+			if !ok || got != tc.want {
+				t.Errorf("got %q (ok=%v), want %q", got, ok, tc.want)
+			}
+		})
+	}
+}
+
 // A multi-file change should list every path with its diff-style glyph.
 func TestFormatCodexItem_MultipleFileChanges(t *testing.T) {
 	line := `{"type":"item.completed","item":{"type":"file_change","changes":[` +

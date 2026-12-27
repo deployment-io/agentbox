@@ -254,6 +254,64 @@ func TestRunTurn_FailedTurnStillEmitsTurnEnd(t *testing.T) {
 	}
 }
 
+// TestRunTurn_RetriedErrorContinuesTurn: an error the server says it will
+// retry is logged, and the turn still delivers its answer.
+func TestRunTurn_RetriedErrorContinuesTurn(t *testing.T) {
+	lines := strings.Join([]string{
+		notifLine("error", map[string]any{
+			"error": map[string]any{
+				"message":           "Reconnecting... 2/5",
+				"additionalDetails": "unexpected status 404 Not Found",
+			},
+			"willRetry": true, "threadId": "thr_1", "turnId": "t",
+		}),
+		notifLine("item/completed", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "a", "text": "Done."}}),
+		notifLine("turn/completed", map[string]any{"turn": map[string]any{"id": "t", "status": "completed"}}),
+	}, "\n") + "\n"
+
+	sink := &codexFakeIO{}
+	var log strings.Builder
+	r := newRPCReader(strings.NewReader(lines), &log)
+	if err := r.runTurn(sink); err != nil {
+		t.Fatalf("runTurn: %v", err)
+	}
+	if len(sink.finals) != 1 || sink.finals[0] != "Done." {
+		t.Errorf("finals = %q, want the answer sent after the retry", sink.finals)
+	}
+	if sink.turnEnds != 1 {
+		t.Errorf("turnEnds = %d, want 1", sink.turnEnds)
+	}
+	for _, want := range []string{"Reconnecting... 2/5", "unexpected status 404 Not Found"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log = %q, want it to contain %q", log.String(), want)
+		}
+	}
+}
+
+// TestRunTurn_FatalErrorReportsNestedMessage: any error not marked for retry
+// ends the session and names its cause.
+func TestRunTurn_FatalErrorReportsNestedMessage(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{"willRetry false", map[string]any{"error": map[string]any{"message": "model gone"}, "willRetry": false}},
+		{"willRetry absent", map[string]any{"error": map[string]any{"message": "model gone"}}},
+		{"flat message", map[string]any{"message": "model gone"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := notifLine("error", tc.params) + "\n" +
+				notifLine("turn/completed", map[string]any{}) + "\n"
+			r := newRPCReader(strings.NewReader(lines), io.Discard)
+			err := r.runTurn(&codexFakeIO{})
+			if err == nil || !strings.Contains(err.Error(), "model gone") {
+				t.Errorf("runTurn error = %v, want it to carry %q", err, "model gone")
+			}
+		})
+	}
+}
+
 func TestTurnInput(t *testing.T) {
 	cases := []struct {
 		name   string
