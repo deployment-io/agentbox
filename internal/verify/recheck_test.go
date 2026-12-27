@@ -313,6 +313,36 @@ func TestRecheckIgnoresCommitSigningConfig(t *testing.T) {
 	}
 }
 
+// An edit that keeps a file's size and lands at the same time as the index
+// write leaves the file's stat data matching the index. Git then compares
+// contents only because the index is no newer than the file, so the snapshot's
+// copy of the index has to keep its modification time.
+func TestRecheckSeesASameSizeEditAsOldAsTheIndex(t *testing.T) {
+	mustGit(t)
+	workDir := newWorkDir(t)
+	repo, _ := newRepo(t, workDir, "0-acme/api", 1)
+	// Chtimes below can't set the change time, so leave it out of the match.
+	repo.git("config", "core.trustctime", "false")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	setTime := func(name string) {
+		if err := os.Chtimes(filepath.Join(repo.dir, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setTime("check.sh")
+	repo.git("add", "-A") // record that time in the index
+	setTime(".git/index")
+	repo.writeCheck(0) // same size as the committed one
+	setTime("check.sh")
+
+	vr := &result.VerifyResult{Ran: true, Passed: true, Steps: []result.VerifyStep{passedStep(repo.rel)}}
+	Recheck(context.Background(), vr, recheckOpts(workDir, nil, nil))
+
+	if s := vr.Steps[0]; !s.RecheckRan || !s.RecheckPassed {
+		t.Errorf("step = %+v, want a passing recheck: the snapshot missed the edit", s)
+	}
+}
+
 // The snapshot counts against the budget: a git add -A that is slow (here a
 // clean filter over an untracked file) is cut off at the budget's end, not
 // left to run into the margin before RUN_DEADLINE.

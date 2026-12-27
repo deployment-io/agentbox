@@ -48,7 +48,7 @@ func TestBuildArgsInQAMode(t *testing.T) {
 	if i < 0 {
 		t.Fatal("qa mode has no --allowedTools")
 	}
-	got := args[i+1:]
+	got := allowlistAfter(t, args, i)
 	want := []string{
 		"Read", "Grep", "Glob",
 		"mcp__deployment-io__deploy_static_site_preview",
@@ -76,7 +76,7 @@ func TestBuildArgsInProductionQAMode(t *testing.T) {
 	if i < 0 {
 		t.Fatal("production qa mode has no --allowedTools")
 	}
-	got := args[i+1:]
+	got := allowlistAfter(t, args, i)
 	want := []string{
 		"Read", "Grep", "Glob",
 		"mcp__deployment-io__verify_preview_reachable",
@@ -106,7 +106,7 @@ func TestBuildArgsInQAModeWithPreviews(t *testing.T) {
 	if i < 0 {
 		t.Fatal("qa mode with QA_PREVIEWS has no --allowedTools")
 	}
-	got := args[i+1:]
+	got := allowlistAfter(t, args, i)
 	want := []string{
 		"Read", "Grep", "Glob",
 		"mcp__deployment-io__verify_preview_reachable",
@@ -140,7 +140,7 @@ func TestBuildArgsInQAModeWithTheAPIRequestTool(t *testing.T) {
 		"mcp__deployment-io__verify_preview_rendered",
 		"mcp__deployment-io__verify_api_request",
 	}
-	if got := args[i+1:]; strings.Join(got, "|") != strings.Join(want, "|") {
+	if got := allowlistAfter(t, args, i); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("allowlist (must be last) = %q, want exactly %q", got, want)
 	}
 }
@@ -175,7 +175,7 @@ func TestBuildArgsInQAModeWithTheAPISignInTool(t *testing.T) {
 		if tc.want {
 			want = append(want, "mcp__deployment-io__verify_api_sign_in")
 		}
-		if got := args[i+1:]; strings.Join(got, "|") != strings.Join(want, "|") {
+		if got := allowlistAfter(t, args, i); strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: allowlist (must be last) = %q, want exactly %q", tc.name, got, want)
 		}
 	}

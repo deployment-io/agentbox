@@ -2,6 +2,7 @@ package claude
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/deployment-io/agentbox/internal/config"
@@ -29,9 +30,9 @@ func todaysReviewArgs(cfg *config.Config) []string {
 		"--verbose",
 		"--max-turns", "40",
 		"--model", "opus",
-		"--allowedTools",
+		"--allowedTools", strings.Join(reviewAllowedTools(false), ","),
 	}
-	return append(args, reviewAllowedTools(false)...)
+	return args
 }
 
 func TestBuildArgsReviewWithoutEffortIsUnchanged(t *testing.T) {

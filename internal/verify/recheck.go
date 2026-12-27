@@ -209,12 +209,20 @@ func gitOutput(ctx context.Context, repoDir string, env []string, args ...string
 	return strings.TrimSpace(stdout.String()), nil
 }
 
+// copyFile copies src to dst, keeping its modification time. Git needs that on
+// an index: an entry whose file is at least as new as the index is compared by
+// content, not trusted on its size and times. A copy stamped "now" loses that,
+// and git add can miss an edit made just after the index was written.
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
@@ -223,7 +231,10 @@ func copyFile(src, dst string) error {
 		out.Close()
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }
 
 // passedStepIndexes returns the indexes of steps that passed — the only ones
